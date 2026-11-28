@@ -22,12 +22,15 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.time.OffsetDateTime;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -229,6 +232,80 @@ class AdminOperationsFlowTest {
 
     private static long count(String body, String name, String field) {
         return JsonPath.<List<Number>>read(body, integration(name, field)).getFirst().longValue();
+    }
+
+    // ---------- 이용 집계 (O-12) ----------
+
+    @Test
+    @DisplayName("이용 집계 - 업체별 문의·예약·AI 호출, 같은 요청 ID의 두 번째부터 재시도로 따로 셈 (토큰·시간)")
+    void usageStats() throws Exception {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        long inquiryId = inquiry();
+        long messageId = message(inquiryId, "SENT");
+        reservation("CONFIRMED");
+
+        // 요청 A: 첫 호출은 시간 초과, 같은 요청 ID로 다시 불러 성공 → 첫 호출 1·재시도 1
+        aiCall(inquiryId, messageId, "req-a", "TIMEOUT", null, null, 30000, "now()");
+        aiCall(inquiryId, messageId, "req-a", "SUCCESS", 100, 20, 1200, "now()");
+        // 요청 B: 새 입력 - 한 번에 성공
+        aiCall(inquiryId, messageId, "req-b", "SUCCESS", 50, 10, 800, "now()");
+        // 요청 C: 첫 호출은 기간 바로 앞(어제 밤), 오늘 다시 부른 것만 기간 안 → 재시도로 셈
+        aiCall(inquiryId, messageId, "req-c", "FAILED", null, null, 500,
+                "'" + today.atStartOfDay(ZoneId.of("Asia/Seoul")).minusHours(1).toOffsetDateTime() + "'");
+        aiCall(inquiryId, messageId, "req-c", "STALE", 30, 5, 700, "now()");
+
+        getAs(staff, "/api/v1/admin/stats/usage?from=" + today + "&to=" + today + "&ownerId=" + ownerId)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.from").value(today.toString()))
+                .andExpect(jsonPath("$.result.owners", hasSize(1)))
+                .andExpect(jsonPath("$.result.owners[0].ownerId").value((int) ownerId))
+                .andExpect(jsonPath("$.result.owners[0].businessName").isNotEmpty())
+                .andExpect(jsonPath("$.result.owners[0].usage.inquiries").value(1))
+                .andExpect(jsonPath("$.result.owners[0].usage.reservations").value(1))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.calls").value(4))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.firstCalls").value(2))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.retries").value(2))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.timeout").value(1))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.failed").value(0))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.stale").value(1))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.firstCallTokens.input").value(50))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.firstCallTokens.output").value(10))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.retryTokens.input").value(130))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.retryTokens.output").value(25))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.retryLatencyMs").value(1900))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.avgLatencyMs").value(8175))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.maxLatencyMs").value(30000))
+                .andExpect(jsonPath("$.result.total.ai.calls").value(4));
+
+        // 업체를 안 고르면 활동 있는 업체가 모두 - 이 업체도 들어 있음
+        getAs(staff, "/api/v1/admin/stats/usage?from=" + today + "&to=" + today)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.owners[?(@.ownerId == " + ownerId + ")].usage.ai.calls")
+                        .value(contains(4)));
+    }
+
+    @Test
+    @DisplayName("이용 집계 - 활동 없는 업체는 0으로 한 줄, 없는 업체 404, 기간 31일 초과·거꾸로 400, 사장님 토큰 403")
+    void usageStatsRequests() throws Exception {
+        getAs(staff, "/api/v1/admin/stats/usage?ownerId=" + ownerId)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.owners", hasSize(1)))
+                .andExpect(jsonPath("$.result.owners[0].usage.inquiries").value(0))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.calls").value(0))
+                .andExpect(jsonPath("$.result.owners[0].usage.ai.avgLatencyMs").value(0));
+        getAs(staff, "/api/v1/admin/stats/usage?ownerId=999999999").andExpect(status().isNotFound());
+        getAs(staff, "/api/v1/admin/stats/usage?from=2026-10-01&to=2026-11-01").andExpect(status().isBadRequest());
+        getAs(staff, "/api/v1/admin/stats/usage?from=2026-11-10&to=2026-11-01").andExpect(status().isBadRequest());
+        getAs(accounts.ownerToken(ownerId), "/api/v1/admin/stats/usage").andExpect(status().isForbidden());
+    }
+
+    private void aiCall(long inquiryId, long messageId, String requestId, String status, Integer inputTokens,
+                        Integer outputTokens, int latencyMs, String createdAtSql) {
+        jdbc.update("INSERT INTO ai_decision (inquiry_id, message_id, stage, action, decided_by, status, input_tokens, "
+                        + "output_tokens, latency_ms, input_version, request_id, created_at) VALUES (?, ?, 'DECIDE', "
+                        + ("SUCCESS".equals(status) ? "'ASK_MORE_INFO'" : "NULL") + ", 'EXTERNAL_API', ?, ?, ?, ?, 1, ?, "
+                        + createdAtSql + "::timestamptz)",
+                inquiryId, messageId, status, inputTokens, outputTokens, latencyMs, requestId + "-" + inquiryId);
     }
 
     // ---------- 재처리 (O-08) ----------
