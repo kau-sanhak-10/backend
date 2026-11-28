@@ -26,6 +26,8 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -109,6 +111,55 @@ class HttpAiAnalyzeClientTest {
         assertThat(call.errorCode()).isEqualTo(code);
         assertThat(call.rawBody()).isEqualTo(body);
         assertThat(call.result()).isNull();
+    }
+
+    @Test
+    @DisplayName("상태 확인 - GET /health가 200이면 true, 내부 키는 보내지 않음, 오류 응답·연결 실패는 false (O-07)")
+    void health() throws Exception {
+        AtomicReference<String> path = new AtomicReference<>();
+        AtomicReference<String> key = new AtomicReference<>();
+        AtomicReference<Integer> status = new AtomicReference<>(200);
+        startServer(exchange -> {
+            path.set(exchange.getRequestURI().getPath());
+            key.set(exchange.getRequestHeaders().getFirst("X-Internal-Key"));
+            respond(exchange, status.get(), "{\"status\":\"ok\"}");
+        });
+        HttpAiAnalyzeClient client = client(baseUrl());
+
+        assertThat(client.isHealthy(Duration.ofSeconds(1))).isTrue();
+        assertThat(path.get()).isEqualTo("/health");
+        assertThat(key.get()).isNull();
+        assertThat(client.isFake()).isFalse();
+
+        status.set(503);
+        assertThat(client.isHealthy(Duration.ofSeconds(1))).isFalse();
+
+        server.stop(0);
+        server = null;
+        assertThat(client.isHealthy(Duration.ofSeconds(1))).isFalse();
+    }
+
+    @Test
+    @DisplayName("상태 확인 - 헤더만 오고 본문이 멈추면 기다린 시간만큼만 기다리고 false (요청은 끊음)")
+    void healthStalledBody() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        startServer(exchange -> {
+            // 본문 길이 0 = 끝을 알리지 않고 이어서 보냄(chunked) - 아무것도 안 보내고 멈춤
+            exchange.sendResponseHeaders(200, 0);
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        HttpAiAnalyzeClient client = client(baseUrl());
+        try {
+            long started = System.nanoTime();
+            assertThat(client.isHealthy(Duration.ofMillis(300))).isFalse();
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test

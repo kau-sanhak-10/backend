@@ -8,6 +8,7 @@ import com.ilro.backend.infra.map.AddressSearchClient;
 import com.ilro.backend.infra.map.AddressSearchClient.Address;
 import com.ilro.backend.infra.map.AddressSearchClient.Region;
 import com.ilro.backend.infra.map.MapApiException;
+import com.ilro.backend.infra.map.MapHealth;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -26,6 +27,8 @@ public class AddressSearchService {
 
     private final AddressSearchClient client;
     private final InquiryAccess inquiryAccess;
+    // 지도(카카오)를 부른 결과를 셈 - 운영 연동 상태(O-07)에 보여 줌
+    private final MapHealth mapHealth;
 
     // 고객 - 문의 토큰이 이 문의 것인지만 확인 (다른 문의 번호면 403·404)
     public List<Address> searchAddressForInquiry(AuthPrincipal principal, Long inquiryId, String query) {
@@ -36,16 +39,22 @@ public class AddressSearchService {
     // 사장님 - 업체 토큰은 인터셉터(/api/v1/owner/**)에서 확인
     public List<Address> searchAddress(String query) {
         try {
-            return client.searchAddress(query.strip(), MAX_RESULTS);
+            List<Address> found = client.searchAddress(query.strip(), MAX_RESULTS);
+            mapHealth.success();
+            return found;
         } catch (MapApiException e) {
+            mapHealth.failure();
             throw new BusinessException(AddressErrorCode.MAP_UNAVAILABLE);
         }
     }
 
     public List<Region> searchRegion(String query) {
         try {
-            return client.searchRegion(query.strip(), MAX_RESULTS);
+            List<Region> found = client.searchRegion(query.strip(), MAX_RESULTS);
+            mapHealth.success();
+            return found;
         } catch (MapApiException e) {
+            mapHealth.failure();
             throw new BusinessException(AddressErrorCode.MAP_UNAVAILABLE);
         }
     }

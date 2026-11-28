@@ -32,11 +32,13 @@ import java.util.function.BooleanSupplier;
 public class HttpAiAnalyzeClient implements AiAnalyzeClient {
 
     static final String ANALYZE_PATH = "/internal/v1/inquiries/analyze";
+    static final String HEALTH_PATH = "/health";
     private static final long SUPERSEDED_CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
 
     private final HttpClient httpClient;
     private final JsonMapper jsonMapper;
     private final URI analyzeUri;
+    private final URI healthUri;
     private final String internalKey;
 
     public HttpAiAnalyzeClient(JsonMapper jsonMapper,
@@ -46,11 +48,36 @@ public class HttpAiAnalyzeClient implements AiAnalyzeClient {
         // 결과에 칸이 늘어나도 읽을 수 있게 (모르는 칸은 무시)
         this.jsonMapper = jsonMapper.rebuild().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
         this.analyzeUri = URI.create(baseUrl.replaceAll("/+$", "") + ANALYZE_PATH);
+        this.healthUri = URI.create(baseUrl.replaceAll("/+$", "") + HEALTH_PATH);
         this.internalKey = internalKey;
         this.httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(connectTimeout)
                 .build();
+    }
+
+    // 상태 확인은 내부 키 없이 (공개 /health) - 운영 화면을 열 때만 부름
+    // 요청의 timeout은 응답 헤더까지만 막음 - 헤더 뒤 본문이 멈추면 기다리기를 그만둘 때 요청도 끊음 (analyze와 같음)
+    @Override
+    public boolean isHealthy(Duration timeout) {
+        HttpRequest request = HttpRequest.newBuilder(healthUri).timeout(timeout).GET().build();
+        CompletableFuture<HttpResponse<Void>> pending =
+                httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+        try {
+            return pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS).statusCode() == 200;
+        } catch (InterruptedException e) {
+            pending.cancel(true);
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (TimeoutException e) {
+            pending.cancel(true);
+            log.warn("AI 서버 상태 확인 시간 초과");
+            return false;
+        } catch (ExecutionException e) {
+            log.warn("AI 서버 상태 확인 실패: {}", e.getCause() == null ? e.getClass().getSimpleName()
+                    : e.getCause().getClass().getSimpleName());
+            return false;
+        }
     }
 
     // 시도당 대기 시간(timeout)은 응답 본문을 다 받을 때까지 - 요청의 timeout은 응답 헤더까지만 막으므로

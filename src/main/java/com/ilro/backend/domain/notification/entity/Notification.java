@@ -99,6 +99,39 @@ public class Notification extends BaseCreatedEntity {
     // 재시도 간격 - 실패한 시각부터 1번째 실패 뒤 1분, 2번째 실패 뒤 5분
     public static final List<Duration> RETRY_DELAYS = List.of(Duration.ofMinutes(1), Duration.ofMinutes(5));
 
+    // 운영자 재처리 한도 (O-08, BE-20) - 자동 3회를 다 쓴 뒤에도 운영자가 2번 더 보낼 수 있음, 넘으면 수동 확인
+    public static final int MAX_ADMIN_ATTEMPTS = MAX_ATTEMPTS + 2;
+
+    // 운영자 재처리가 잡아 두는 시간 - 보내는 동안(문자·푸시 응답 대기 최대 수 초) 다른 요청이 같은 알림을 보내지 않게
+    // 서버가 보내는 도중 꺼져 결과를 못 적어도 이 시간이 지나면 다시 보낼 수 있음 (자동 발송기·운영자 모두)
+    public static final Duration ADMIN_CLAIM_LEASE = Duration.ofMinutes(1);
+
+    // 운영자 재처리가 지금 보내는 중인지 - 잡아 둔 시간이 안 지남 (claimForAdminRetry)
+    // 처음 보내기 전의 PENDING은 시도 0번이라 여기에 들지 않음
+    public boolean isAdminSending(Instant now) {
+        return isAdminClaim() && nextAttemptAt.isAfter(now);
+    }
+
+    // 운영자가 다시 보낼 수 있는지 - 실패했거나 잡아 둔 채 시간이 지난 것(보내다 서버가 꺼짐), 운영자 몫이 남았을 때
+    public boolean isAdminRetryable(Instant now) {
+        boolean waiting = sendStatus == NotificationSendStatus.FAILED || (isAdminClaim() && !nextAttemptAt.isAfter(now));
+        return waiting && attemptCount < MAX_ADMIN_ATTEMPTS;
+    }
+
+    // 운영자가 지금 보내려고 잡음 - 행 잠금 안에서 불러, 잠금이 풀린 뒤에도 '보내는 중'이 남음
+    //   상태를 PENDING(보내는 중)으로: 같은 알림의 다음 재처리 요청은 isAdminSending으로 거절
+    //   다음 시도 시각을 잡아 둔 시간 끝으로: 그 전에는 자동 발송기가 고르지 않고, 지나면 고름(꺼졌을 때 되살림)
+    // 결과는 markSent·markFailed가 적음 (보낸 횟수도 그때 올림)
+    public void claimForAdminRetry(Instant now) {
+        sendStatus = NotificationSendStatus.PENDING;
+        nextAttemptAt = now.plus(ADMIN_CLAIM_LEASE);
+    }
+
+    // 한 번이라도 시도한 뒤 PENDING이면 운영자 재처리가 잡아 둔 것 (자동 발송은 PENDING으로 되돌리지 않음)
+    private boolean isAdminClaim() {
+        return sendStatus == NotificationSendStatus.PENDING && attemptCount > 0 && nextAttemptAt != null;
+    }
+
     // 발송 대상인지 - 보낸 것·건너뛴 것·한도를 넘긴 것은 다시 보내지 않음
     public boolean isDeliverable() {
         return (sendStatus == NotificationSendStatus.PENDING || sendStatus == NotificationSendStatus.FAILED)

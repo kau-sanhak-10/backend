@@ -33,6 +33,17 @@ public class FakeAiAnalyzeClient implements AiAnalyzeClient {
     private record Envelope(boolean success, String code, String message, AnalyzeResult result) {
     }
 
+    // 부를 서버가 없으니 늘 답함 - 대신 isFake로 가짜임을 알림
+    @Override
+    public boolean isHealthy(Duration timeout) {
+        return true;
+    }
+
+    @Override
+    public boolean isFake() {
+        return true;
+    }
+
     @Override
     public AiCallResult analyze(AnalyzeRequest request, Duration timeout) {
         Optional<MessageItem> last = request.messages().stream()

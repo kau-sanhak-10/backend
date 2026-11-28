@@ -58,6 +58,12 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
                                                                     NotificationRecipient recipient,
                                                                     NotificationChannel channel);
 
+    // 운영자 재처리 (O-08, BE-20) - 같은 알림을 동시에 두 번 다시 보내지 않게 행을 잠금 (3초 넘게 기다리면 실패)
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000"))
+    @Query("select n from Notification n where n.id = :id")
+    Optional<Notification> findLockedById(@Param("id") Long id);
+
     // 발송 대상 (명세 5.10, BE-14 발송기) - 아직 안 보냈거나 실패하고 한도 전인 것, 오래된 것부터 ID만
     // 첫 시도는 바로, 재시도는 실패할 때 정한 다음 시도 시각(nextAttemptAt)이 지난 것만 (Notification.markFailed)
     @Query("select n.id from Notification n where n.channel in :channels and n.sendStatus in :statuses "
