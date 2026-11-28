@@ -1,0 +1,116 @@
+package com.ilro.backend.domain.admin.repository;
+
+import com.ilro.backend.domain.admin.dto.FailedJobListResponse.Item;
+import com.ilro.backend.domain.admin.dto.FailedJobType;
+import com.ilro.backend.domain.ai.entity.AiDecisionStatus;
+import com.ilro.backend.domain.inquiry.entity.MessageDeliveryStatus;
+import com.ilro.backend.domain.inquiry.entity.PhotoUploadStatus;
+import com.ilro.backend.domain.notification.entity.NotificationRefType;
+import com.ilro.backend.domain.notification.entity.NotificationSendStatus;
+import com.ilro.backend.global.common.util.KstTime;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.Tuple;
+import jakarta.persistence.TypedQuery;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+
+// 실패 작업 목록 조회 (O-07, 명세 4.8) - 네 테이블의 실패 행에서 화면에 쓸 칸만 골라 읽음
+// 엔티티를 통째로 읽지 않음: 대화 원문(message.content)·AI 입출력(input_snapshot·output_raw)은 메모리에도 올리지 않음
+// 최근 것부터 (id 내림차순)
+@Repository
+@RequiredArgsConstructor
+public class FailedJobQueries {
+
+    // AI 실패로 보는 상태 - STALE은 새 입력에 밀려 버린 결과라 뺌
+    public static final List<AiDecisionStatus> AI_FAILURES =
+            List.of(AiDecisionStatus.FAILED, AiDecisionStatus.TIMEOUT, AiDecisionStatus.INVALID_OUTPUT);
+
+    private final EntityManager entityManager;
+
+    // 이번 쪽의 행과 전체 개수
+    public record Found(List<Item> content, long total) {
+    }
+
+    public Found find(FailedJobType type, int page, int size) {
+        return switch (type) {
+            case MESSAGE -> query(
+                    "select m.id as jobId, i.owner.id as ownerId, i.id as inquiryId, m.deliveryStatus as status, "
+                            + "m.createdAt as createdAt "
+                            + "from Message m join m.inquiry i where m.deliveryStatus = :status order by m.id desc",
+                    "select count(m) from Message m where m.deliveryStatus = :status",
+                    Map.of("status", MessageDeliveryStatus.FAILED), page, size,
+                    row -> new Item(row.get("jobId", Long.class), row.get("ownerId", Long.class),
+                            row.get("inquiryId", Long.class), null, name(row), null, null, null, null, null, null,
+                            at(row, "createdAt")));
+            case AI -> query(
+                    "select d.id as jobId, i.owner.id as ownerId, i.id as inquiryId, d.status as status, "
+                            + "d.errorMessage as errorCode, d.createdAt as createdAt "
+                            + "from AiDecision d join d.inquiry i where d.status in :statuses order by d.id desc",
+                    "select count(d) from AiDecision d where d.status in :statuses",
+                    Map.of("statuses", AI_FAILURES), page, size,
+                    row -> new Item(row.get("jobId", Long.class), row.get("ownerId", Long.class),
+                            row.get("inquiryId", Long.class), null, name(row), row.get("errorCode", String.class),
+                            null, null, null, null, null, at(row, "createdAt")));
+            case NOTIFICATION -> query(
+                    "select n.id as jobId, n.owner.id as ownerId, n.refType as refType, n.refId as refId, "
+                            + "n.sendStatus as status, n.channel as channel, n.eventType as eventType, "
+                            + "n.recipient as recipient, n.attemptCount as attemptCount, "
+                            + "n.nextAttemptAt as nextAttemptAt, n.createdAt as createdAt "
+                            + "from Notification n where n.sendStatus = :status order by n.id desc",
+                    "select count(n) from Notification n where n.sendStatus = :status",
+                    Map.of("status", NotificationSendStatus.FAILED), page, size,
+                    FailedJobQueries::notification);
+            case PHOTO -> query(
+                    "select p.id as jobId, i.owner.id as ownerId, i.id as inquiryId, p.uploadStatus as status, "
+                            + "p.createdAt as createdAt "
+                            + "from Photo p join p.inquiry i where p.uploadStatus = :status order by p.id desc",
+                    "select count(p) from Photo p where p.uploadStatus = :status",
+                    Map.of("status", PhotoUploadStatus.FAILED), page, size,
+                    row -> new Item(row.get("jobId", Long.class), row.get("ownerId", Long.class),
+                            row.get("inquiryId", Long.class), null, name(row), null, null, null, null, null, null,
+                            at(row, "createdAt")));
+        };
+    }
+
+    // 알림은 ref_id가 문의 또는 예약 - 종류에 맞는 칸에 넣음
+    private static Item notification(Tuple row) {
+        Long refId = row.get("refId", Long.class);
+        NotificationRefType refType = row.get("refType", NotificationRefType.class);
+        return new Item(row.get("jobId", Long.class), row.get("ownerId", Long.class),
+                refType == NotificationRefType.INQUIRY ? refId : null,
+                refType == NotificationRefType.RESERVATION ? refId : null,
+                name(row), null,
+                ((Enum<?>) row.get("channel")).name(),
+                ((Enum<?>) row.get("eventType")).name(),
+                ((Enum<?>) row.get("recipient")).name(),
+                row.get("attemptCount", Integer.class),
+                at(row, "nextAttemptAt"), at(row, "createdAt"));
+    }
+
+    private Found query(String select, String count, Map<String, Object> params, int page, int size,
+                        Function<Tuple, Item> mapper) {
+        TypedQuery<Tuple> rows = entityManager.createQuery(select, Tuple.class)
+                .setFirstResult(page * size)
+                .setMaxResults(size);
+        TypedQuery<Long> total = entityManager.createQuery(count, Long.class);
+        params.forEach((key, value) -> {
+            rows.setParameter(key, value);
+            total.setParameter(key, value);
+        });
+        return new Found(rows.getResultList().stream().map(mapper).toList(), total.getSingleResult());
+    }
+
+    private static String name(Tuple row) {
+        return ((Enum<?>) row.get("status")).name();
+    }
+
+    private static OffsetDateTime at(Tuple row, String alias) {
+        return KstTime.of(row.get(alias, Instant.class));
+    }
+}
