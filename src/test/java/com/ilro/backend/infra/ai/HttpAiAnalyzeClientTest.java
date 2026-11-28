@@ -26,6 +26,8 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -135,6 +137,29 @@ class HttpAiAnalyzeClientTest {
         server.stop(0);
         server = null;
         assertThat(client.isHealthy(Duration.ofSeconds(1))).isFalse();
+    }
+
+    @Test
+    @DisplayName("상태 확인 - 헤더만 오고 본문이 멈추면 기다린 시간만큼만 기다리고 false (요청은 끊음)")
+    void healthStalledBody() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        startServer(exchange -> {
+            // 본문 길이 0 = 끝을 알리지 않고 이어서 보냄(chunked) - 아무것도 안 보내고 멈춤
+            exchange.sendResponseHeaders(200, 0);
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        HttpAiAnalyzeClient client = client(baseUrl());
+        try {
+            long started = System.nanoTime();
+            assertThat(client.isHealthy(Duration.ofMillis(300))).isFalse();
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test

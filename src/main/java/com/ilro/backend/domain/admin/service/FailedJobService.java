@@ -17,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -37,6 +38,7 @@ public class FailedJobService {
     private final FailedJobQueries queries;
     private final AdminAccess adminAccess;
     private final NotificationDispatcher dispatcher;
+    private final Clock clock;
 
     // 재처리 - 보내기 직전에 최신 상태를 확인 (NotificationDispatcher.retry)
     // 다시 보냈는데 또 실패해도 200 + status FAILED (재처리 요청 자체는 처리됨, 실패를 성공처럼 표시하지 않음)
@@ -52,6 +54,8 @@ public class FailedJobService {
             case DONE -> new FailedJobRetryResponse(type, jobId, result.status().name(), result.attemptCount());
             case NOT_FOUND -> throw new BusinessException(CommonErrorCode.RESOURCE_NOT_FOUND);
             case ALREADY_SENT -> throw notRetryable("ALREADY_SUCCEEDED");
+            // 같은 알림을 다른 요청이 지금 보내는 중 - 잠시 뒤 목록을 다시 보면 결과가 있음
+            case IN_PROGRESS -> throw new BusinessException(CommonErrorCode.DATA_CONFLICT);
             case STATE_CHANGED -> throw notRetryable("STATE_CHANGED");
             case LIMIT_REACHED -> throw new BusinessException(AdminErrorCode.JOB_RETRY_LIMIT_EXCEEDED);
         };
@@ -78,7 +82,7 @@ public class FailedJobService {
             throw new BusinessException(CommonErrorCode.INVALID_INPUT, errors);
         }
 
-        FailedJobQueries.Found found = queries.find(type, pageNumber, pageSize);
+        FailedJobQueries.Found found = queries.find(type, pageNumber, pageSize, clock.instant());
         int totalPages = (int) Math.ceil(found.total() / (double) pageSize);
         boolean isLast = (long) (pageNumber + 1) * pageSize >= found.total();
         return new FailedJobListResponse(type, found.content(), pageNumber, pageSize, found.total(), totalPages,

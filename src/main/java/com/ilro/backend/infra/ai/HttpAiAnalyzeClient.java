@@ -57,17 +57,23 @@ public class HttpAiAnalyzeClient implements AiAnalyzeClient {
     }
 
     // 상태 확인은 내부 키 없이 (공개 /health) - 운영 화면을 열 때만 부름
+    // 요청의 timeout은 응답 헤더까지만 막음 - 헤더 뒤 본문이 멈추면 기다리기를 그만둘 때 요청도 끊음 (analyze와 같음)
     @Override
     public boolean isHealthy(Duration timeout) {
         HttpRequest request = HttpRequest.newBuilder(healthUri).timeout(timeout).GET().build();
+        CompletableFuture<HttpResponse<Void>> pending =
+                httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding());
         try {
-            CompletableFuture<HttpResponse<Void>> pending =
-                    httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding());
             return pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS).statusCode() == 200;
         } catch (InterruptedException e) {
+            pending.cancel(true);
             Thread.currentThread().interrupt();
             return false;
-        } catch (ExecutionException | TimeoutException e) {
+        } catch (TimeoutException e) {
+            pending.cancel(true);
+            log.warn("AI 서버 상태 확인 시간 초과");
+            return false;
+        } catch (ExecutionException e) {
             log.warn("AI 서버 상태 확인 실패: {}", e.getCause() == null ? e.getClass().getSimpleName()
                     : e.getCause().getClass().getSimpleName());
             return false;

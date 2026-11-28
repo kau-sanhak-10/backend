@@ -1,6 +1,7 @@
 package com.ilro.backend.domain.admin;
 
 import com.ilro.backend.domain.inquiry.service.IntakeTerms;
+import com.ilro.backend.domain.notification.service.NotificationDispatcher;
 import com.ilro.backend.infra.map.MapHealth;
 import com.ilro.backend.support.CapturingSmsSender;
 import com.ilro.backend.support.TestAccounts;
@@ -56,6 +57,8 @@ class AdminOperationsFlowTest {
     private CapturingSmsSender smsSender;
     @Autowired
     private MapHealth mapHealth;
+    @Autowired
+    private NotificationDispatcher dispatcher;
 
     private MockMvc mockMvc;
     private TestAccounts accounts;
@@ -171,9 +174,11 @@ class AdminOperationsFlowTest {
     void integrationStatus() throws Exception {
         String before = integrations().andReturn().getResponse().getContentAsString();
 
-        // 최근 24시간 문자 2건(성공 1·실패 1), 보내기 전·건너뛴 것은 호출로 세지 않음
+        // 최근 24시간 문자 - 알림 행이 아니라 보낸 횟수로 셈
+        //   두 번 실패하고 세 번째에 보냄(시도 3·실패 2) + 세 번 다 실패(시도 3·실패 3) = 시도 6·실패 5
+        //   보내기 전·건너뛴 것(시도 0번)은 세지 않음
         long reservationId = reservation("CONFIRMED");
-        customerSms(reservationId, "SENT", 1);
+        customerSms(reservationId, "SENT", 3);
         jdbc.update("INSERT INTO notification (owner_id, recipient, event_type, ref_type, ref_id, channel, dedupe_key, "
                         + "send_status, attempt_count) VALUES "
                         + "(?, 'CUSTOMER', 'CHANGE_APPLIED', 'RESERVATION', ?, 'SMS', ?, 'FAILED', 3), "
@@ -205,8 +210,8 @@ class AdminOperationsFlowTest {
                 .andReturn().getResponse().getContentAsString();
 
         // 다른 테스트가 남긴 행이 있어도 흔들리지 않게 늘어난 만큼만 봄
-        assertThat(count(after, "SMS", "calls") - count(before, "SMS", "calls")).isEqualTo(2);
-        assertThat(count(after, "SMS", "failures") - count(before, "SMS", "failures")).isEqualTo(1);
+        assertThat(count(after, "SMS", "calls") - count(before, "SMS", "calls")).isEqualTo(6);
+        assertThat(count(after, "SMS", "failures") - count(before, "SMS", "failures")).isEqualTo(5);
         assertThat(count(after, "AI", "calls") - count(before, "AI", "calls")).isEqualTo(2);
         assertThat(count(after, "AI", "failures") - count(before, "AI", "failures")).isEqualTo(1);
         assertThat(count(after, "MAP", "failures") - count(before, "MAP", "failures")).isEqualTo(1);
@@ -394,6 +399,50 @@ class AdminOperationsFlowTest {
         retry("NOTIFICATION", 999_999_999L).andExpect(status().isNotFound());
         mockMvc.perform(post(FAILED_JOBS + "/SMS/1/retry").header(HttpHeaders.AUTHORIZATION, "Bearer " + staff))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("재처리 - 다른 요청이 보내는 중(잡아 둔 1분 안)이면 409 DATA_CONFLICT, 문자는 다시 안 나감")
+    void refusesWhileAnotherRetrySends() throws Exception {
+        // 첫 요청이 ①을 마치고 ②에서 보내는 중인 상태 - 보내는 중(PENDING), 잡아 둔 시간은 1분 뒤까지
+        long id = customerSms(reservation("CONFIRMED"), "FAILED", 3);
+        jdbc.update("UPDATE notification SET send_status = 'PENDING', next_attempt_at = now() + interval '1 minute' "
+                + "WHERE id = ?", id);
+
+        retry("NOTIFICATION", id)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("DATA_CONFLICT"));
+        assertThat(smsSender.hasSentTo(customerPhone)).isFalse();
+        // 보내는 중인 것은 실패 목록에도 없음
+        list("NOTIFICATION").andExpect(jsonPath(item(id, "status")).isEmpty());
+    }
+
+    @Test
+    @DisplayName("재처리 - 보내다 서버가 꺼져 잡아 둔 시간이 지나면 실패 목록에 다시 나오고, 다시 누르면 보냄")
+    void recoversStaleClaimByAdmin() throws Exception {
+        long id = customerSms(reservation("CONFIRMED"), "FAILED", 3);
+        jdbc.update("UPDATE notification SET send_status = 'PENDING', next_attempt_at = now() - interval '1 minute' "
+                + "WHERE id = ?", id);
+
+        list("NOTIFICATION").andExpect(jsonPath(item(id, "status")).value(contains("PENDING")));
+        retry("NOTIFICATION", id)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.status").value("SENT"))
+                .andExpect(jsonPath("$.result.attemptCount").value(4));
+    }
+
+    @Test
+    @DisplayName("재처리 - 자동 재시도가 남은 알림을 보내다 서버가 꺼져도, 잡아 둔 시간이 지나면 자동 발송기가 다시 보냄")
+    void recoversStaleClaimByDispatcher() throws Exception {
+        long id = customerSms(reservation("CONFIRMED"), "FAILED", 1);
+        jdbc.update("UPDATE notification SET send_status = 'PENDING', next_attempt_at = now() - interval '1 minute' "
+                + "WHERE id = ?", id);
+
+        dispatcher.dispatchDue();
+
+        assertThat(jdbc.queryForMap("SELECT send_status, attempt_count FROM notification WHERE id = ?", id))
+                .containsEntry("send_status", "SENT").containsEntry("attempt_count", 2);
+        assertThat(smsSender.lastMessage(customerPhone)).contains("방문 예약이 확정됐어요");
     }
 
     private ResultActions retry(String type, long jobId) throws Exception {

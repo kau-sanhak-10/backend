@@ -137,7 +137,8 @@ public class NotificationDispatcher {
     }
 
     // 운영자 재처리 결과 (O-08) - DONE이면 status·attemptCount가 다시 보낸 뒤의 값
-    public enum RetryKind { DONE, NOT_FOUND, ALREADY_SENT, STATE_CHANGED, LIMIT_REACHED }
+    // IN_PROGRESS: 같은 알림을 다른 재처리 요청이 지금 보내는 중 (연달아 누름 등)
+    public enum RetryKind { DONE, NOT_FOUND, ALREADY_SENT, IN_PROGRESS, STATE_CHANGED, LIMIT_REACHED }
 
     public record RetryResult(RetryKind kind, NotificationSendStatus status, int attemptCount) {
     }
@@ -154,9 +155,12 @@ public class NotificationDispatcher {
     // 운영자 재처리 (O-08, 명세 4.8·5.10, BE-20) - 실패한 알림 한 건을 지금 바로 보냄
     // 자동 재시도(3회)를 다 쓴 알림도 운영자 몫으로 2번 더 (Notification.MAX_ADMIN_ATTEMPTS)
     // 자동 발송과 같은 3단계: ① 행을 잠그고 최신 상태로 판단·잡기 ② 트랜잭션 밖에서 발송 ③ 결과 저장
+    // 행 잠금은 ①이 끝나면 풀림 - 그래서 ①에서 '보내는 중'(PENDING + 잡아 둔 시간)으로 바꿔 두고,
+    // 그동안 온 같은 알림의 재처리는 IN_PROGRESS로 거절 (연달아 눌러도 한 번만 보냄)
     public RetryResult retry(Long id) {
         // ① 보낼 수 있는지 + 최신 상태 확인 - 보낼 필요가 없어졌으면 SKIPPED로 남기고 그만
         Claim claim = writeTx.execute(status -> {
+            Instant now = clock.instant();
             Notification notification = notificationRepository.findLockedById(id)
                     .filter(found -> CHANNELS.contains(found.getChannel()))
                     .orElse(null);
@@ -166,20 +170,23 @@ public class NotificationDispatcher {
             if (notification.getSendStatus() == NotificationSendStatus.SENT) {
                 return Claim.refuse(RetryKind.ALREADY_SENT, notification);
             }
-            if (notification.getSendStatus() != NotificationSendStatus.FAILED) {
-                // 보내기 전(PENDING)이거나 이미 건너뜀(SKIPPED) - 실패 작업이 아님
-                return Claim.refuse(RetryKind.STATE_CHANGED, notification);
+            if (notification.isAdminSending(now)) {
+                return Claim.refuse(RetryKind.IN_PROGRESS, notification);
             }
-            if (!notification.isAdminRetryable()) {
+            if (notification.getAttemptCount() >= Notification.MAX_ADMIN_ATTEMPTS) {
                 return Claim.refuse(RetryKind.LIMIT_REACHED, notification);
             }
-            Plan plan = planner.plan(notification, clock.instant());
+            if (!notification.isAdminRetryable(now)) {
+                // 보내기 전(PENDING, 시도 0번)이거나 이미 건너뜀(SKIPPED) - 실패 작업이 아님
+                return Claim.refuse(RetryKind.STATE_CHANGED, notification);
+            }
+            Plan plan = planner.plan(notification, now);
             if (plan instanceof Skip skip) {
                 notification.markSkipped();
                 log.info("Notification retry skipped: notificationId={}, reason={}", id, skip.reason());
                 return Claim.refuse(RetryKind.STATE_CHANGED, notification);
             }
-            notification.holdForAdminRetry();
+            notification.claimForAdminRetry(now);
             return new Claim(null, plan, notification.getAttemptCount());
         });
         if (claim.refused() != null) {
@@ -187,11 +194,12 @@ public class NotificationDispatcher {
         }
         // ② 트랜잭션 밖에서 발송
         Result result = send(claim.plan());
-        // ③ 결과 저장 - 그사이 다른 곳에서 처리했으면(상태·횟수가 바뀜) 덮어쓰지 않고 지금 값을 돌려줌
+        // ③ 결과 저장 - 내가 잡아 둔 그대로일 때만(보내는 중 + 같은 횟수)
+        // 잡아 둔 시간이 지나 다른 곳이 이미 처리했으면 덮어쓰지 않고 지금 값을 돌려줌
         RetryResult saved = writeTx.execute(status -> {
             result.goneEndpoints().forEach(subscriptionRepository::deleteByEndpoint);
-            Notification notification = notificationRepository.findById(id).orElseThrow();
-            if (notification.getSendStatus() == NotificationSendStatus.FAILED
+            Notification notification = notificationRepository.findLockedById(id).orElseThrow();
+            if (notification.getSendStatus() == NotificationSendStatus.PENDING
                     && notification.getAttemptCount() == claim.attemptCount()) {
                 apply(notification, result.outcome(), clock.instant());
             }
