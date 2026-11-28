@@ -5,6 +5,7 @@ import com.ilro.backend.domain.admin.dto.FailedJobType;
 import com.ilro.backend.domain.ai.entity.AiDecisionStatus;
 import com.ilro.backend.domain.inquiry.entity.MessageDeliveryStatus;
 import com.ilro.backend.domain.inquiry.entity.PhotoUploadStatus;
+import com.ilro.backend.domain.notification.entity.NotificationChannel;
 import com.ilro.backend.domain.notification.entity.NotificationRefType;
 import com.ilro.backend.domain.notification.entity.NotificationSendStatus;
 import com.ilro.backend.global.common.util.KstTime;
@@ -20,7 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
-// 실패 작업 목록 조회 (O-07, 명세 4.8) - 네 테이블의 실패 행에서 화면에 쓸 칸만 골라 읽음
+// 실패 작업 목록·연동 상태 조회 (O-07, 명세 4.8) - 네 테이블의 실패 행에서 화면에 쓸 칸만 골라 읽음
 // 엔티티를 통째로 읽지 않음: 대화 원문(message.content)·AI 입출력(input_snapshot·output_raw)은 메모리에도 올리지 않음
 // 최근 것부터 (id 내림차순)
 @Repository
@@ -76,6 +77,54 @@ public class FailedJobQueries {
                             row.get("inquiryId", Long.class), null, name(row), null, null, null, null, null, null,
                             at(row, "createdAt")));
         };
+    }
+
+    // ---------- 연동 상태 (O-07 integrations/status) ----------
+
+    // since 뒤에 만든 행 기준 - calls: 호출(시도) 수, failures: 그중 실패, lastFailureAt: 마지막 실패 (모르면 null)
+    public record Counts(long calls, long failures, Instant lastFailureAt) {
+    }
+
+    // AI 호출 - ai_decision 한 행이 AI 서버 호출 한 번 (STALE도 부른 것이라 호출 수에는 넣음)
+    public Counts aiCalls(Instant since) {
+        long calls = entityManager.createQuery(
+                        "select count(d) from AiDecision d where d.createdAt >= :since", Long.class)
+                .setParameter("since", since)
+                .getSingleResult();
+        long failures = entityManager.createQuery(
+                        "select count(d) from AiDecision d where d.createdAt >= :since and d.status in :failures",
+                        Long.class)
+                .setParameter("since", since)
+                .setParameter("failures", AI_FAILURES)
+                .getSingleResult();
+        Instant lastFailureAt = entityManager.createQuery(
+                        "select max(d.createdAt) from AiDecision d where d.createdAt >= :since and d.status in :failures",
+                        Instant.class)
+                .setParameter("since", since)
+                .setParameter("failures", AI_FAILURES)
+                .getSingleResult();
+        return new Counts(calls, failures, lastFailureAt);
+    }
+
+    // 채널(문자·푸시)별 발송 - 한 번이라도 보내 본 것(SENT·FAILED)만 호출로 셈
+    // 아직 안 보낸 것(PENDING)·보낼 필요가 없어진 것(SKIPPED)은 외부 서비스를 부르지 않았으니 뺌
+    // 알림 행에는 실패한 시각이 없어 lastFailureAt은 비움
+    public Counts deliveries(NotificationChannel channel, Instant since) {
+        long calls = entityManager.createQuery(
+                        "select count(n) from Notification n where n.channel = :channel and n.createdAt >= :since "
+                                + "and n.sendStatus in :attempted", Long.class)
+                .setParameter("channel", channel)
+                .setParameter("since", since)
+                .setParameter("attempted", List.of(NotificationSendStatus.SENT, NotificationSendStatus.FAILED))
+                .getSingleResult();
+        long failures = entityManager.createQuery(
+                        "select count(n) from Notification n where n.channel = :channel and n.createdAt >= :since "
+                                + "and n.sendStatus = :failed", Long.class)
+                .setParameter("channel", channel)
+                .setParameter("since", since)
+                .setParameter("failed", NotificationSendStatus.FAILED)
+                .getSingleResult();
+        return new Counts(calls, failures, null);
     }
 
     // 알림은 ref_id가 문의 또는 예약 - 종류에 맞는 칸에 넣음

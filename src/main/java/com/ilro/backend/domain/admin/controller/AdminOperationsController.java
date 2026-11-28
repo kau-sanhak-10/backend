@@ -1,12 +1,17 @@
 package com.ilro.backend.domain.admin.controller;
 
 import com.ilro.backend.domain.admin.dto.FailedJobListResponse;
+import com.ilro.backend.domain.admin.dto.FailedJobRetryResponse;
 import com.ilro.backend.domain.admin.dto.FailedJobType;
+import com.ilro.backend.domain.admin.dto.IntegrationStatusResponse;
 import com.ilro.backend.domain.admin.service.FailedJobService;
+import com.ilro.backend.domain.admin.service.IntegrationStatusService;
 import com.ilro.backend.global.auth.AuthPrincipal;
 import com.ilro.backend.global.common.response.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -18,6 +23,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminOperationsController {
 
     private final FailedJobService failedJobService;
+    private final IntegrationStatusService integrationStatusService;
+
+    // 연동 상태 - AI·문자·푸시·지도가 요즘 잘 되는지
+    @GetMapping("/integrations/status")
+    public ApiResponse<IntegrationStatusResponse> integrationStatus(AuthPrincipal principal) {
+        return ApiResponse.onSuccess(integrationStatusService.status(principal));
+    }
 
     // 실패 작업 목록 - type은 필수 (MESSAGE·AI·NOTIFICATION·PHOTO), 최근 것부터
     @GetMapping("/failed-jobs")
@@ -26,5 +38,12 @@ public class AdminOperationsController {
                                                          @RequestParam(required = false) Integer page,
                                                          @RequestParam(required = false) Integer size) {
         return ApiResponse.onSuccess(failedJobService.list(principal, type, page, size));
+    }
+
+    // 실패 작업 재처리 - 지금은 알림(NOTIFICATION)만 실제로 다시 보냄
+    @PostMapping("/failed-jobs/{type}/{jobId}/retry")
+    public ApiResponse<FailedJobRetryResponse> retry(AuthPrincipal principal, @PathVariable FailedJobType type,
+                                                     @PathVariable Long jobId) {
+        return ApiResponse.onSuccess(failedJobService.retry(principal, type, jobId));
     }
 }

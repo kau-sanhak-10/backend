@@ -99,6 +99,20 @@ public class Notification extends BaseCreatedEntity {
     // 재시도 간격 - 실패한 시각부터 1번째 실패 뒤 1분, 2번째 실패 뒤 5분
     public static final List<Duration> RETRY_DELAYS = List.of(Duration.ofMinutes(1), Duration.ofMinutes(5));
 
+    // 운영자 재처리 한도 (O-08, BE-20) - 자동 3회를 다 쓴 뒤에도 운영자가 2번 더 보낼 수 있음, 넘으면 수동 확인
+    public static final int MAX_ADMIN_ATTEMPTS = MAX_ATTEMPTS + 2;
+
+    // 운영자가 다시 보낼 수 있는지 - 실패한 것만, 운영자 몫까지 다 쓰지 않았을 때
+    public boolean isAdminRetryable() {
+        return sendStatus == NotificationSendStatus.FAILED && attemptCount < MAX_ADMIN_ATTEMPTS;
+    }
+
+    // 운영자가 지금 보내려고 잡음 - 자동 발송기가 같은 알림을 집어 가지 않게 다음 시도 시각을 비움
+    // (자동 발송기는 시도한 적 있는 알림 중 nextAttemptAt이 지난 것만 고름)
+    public void holdForAdminRetry() {
+        nextAttemptAt = null;
+    }
+
     // 발송 대상인지 - 보낸 것·건너뛴 것·한도를 넘긴 것은 다시 보내지 않음
     public boolean isDeliverable() {
         return (sendStatus == NotificationSendStatus.PENDING || sendStatus == NotificationSendStatus.FAILED)

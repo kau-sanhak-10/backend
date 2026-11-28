@@ -112,6 +112,32 @@ class HttpAiAnalyzeClientTest {
     }
 
     @Test
+    @DisplayName("상태 확인 - GET /health가 200이면 true, 내부 키는 보내지 않음, 오류 응답·연결 실패는 false (O-07)")
+    void health() throws Exception {
+        AtomicReference<String> path = new AtomicReference<>();
+        AtomicReference<String> key = new AtomicReference<>();
+        AtomicReference<Integer> status = new AtomicReference<>(200);
+        startServer(exchange -> {
+            path.set(exchange.getRequestURI().getPath());
+            key.set(exchange.getRequestHeaders().getFirst("X-Internal-Key"));
+            respond(exchange, status.get(), "{\"status\":\"ok\"}");
+        });
+        HttpAiAnalyzeClient client = client(baseUrl());
+
+        assertThat(client.isHealthy(Duration.ofSeconds(1))).isTrue();
+        assertThat(path.get()).isEqualTo("/health");
+        assertThat(key.get()).isNull();
+        assertThat(client.isFake()).isFalse();
+
+        status.set(503);
+        assertThat(client.isHealthy(Duration.ofSeconds(1))).isFalse();
+
+        server.stop(0);
+        server = null;
+        assertThat(client.isHealthy(Duration.ofSeconds(1))).isFalse();
+    }
+
+    @Test
     @DisplayName("JSON이 아닌 응답 - 게이트웨이 오류는 HTTP 상태로, 본문은 저장하지 않음")
     void nonJsonResponses() {
         HttpAiAnalyzeClient client = client(baseUrl(0));

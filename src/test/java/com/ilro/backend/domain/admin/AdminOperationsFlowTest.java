@@ -1,7 +1,10 @@
 package com.ilro.backend.domain.admin;
 
 import com.ilro.backend.domain.inquiry.service.IntakeTerms;
+import com.ilro.backend.infra.map.MapHealth;
+import com.ilro.backend.support.CapturingSmsSender;
 import com.ilro.backend.support.TestAccounts;
+import com.ilro.backend.support.TestSmsConfig;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -9,6 +12,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -17,6 +21,9 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,10 +35,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 // 연동 운영 (O-07·O-08·O-12, 명세 4.8, BE-20)
 // 실패 작업: 작업 테이블 없이 메시지·AI 판단·알림·사진의 실패 상태를 종류별로 모아 보여줌. 원문·번호는 응답에 없음
+// 재처리: 알림만 실제로 다시 보냄 (문자는 캡처 발송기가 받음 - 실제로 나가지 않음)
 @SpringBootTest
+@Import(TestSmsConfig.class)
 class AdminOperationsFlowTest {
 
     private static final String FAILED_JOBS = "/api/v1/admin/failed-jobs";
+    private static final OffsetDateTime VISIT = OffsetDateTime.of(2026, 12, 7, 14, 0, 0, 0, ZoneOffset.ofHours(9));
 
     @Autowired
     private WebApplicationContext context;
@@ -39,11 +49,19 @@ class AdminOperationsFlowTest {
     private JdbcTemplate jdbc;
     @Autowired
     private IntakeTerms intakeTerms;
+    @Autowired
+    private CapturingSmsSender smsSender;
+    @Autowired
+    private MapHealth mapHealth;
 
     private MockMvc mockMvc;
     private TestAccounts accounts;
     private long ownerId;
     private String staff;
+    private String customerPhone;
+    private long customerId;
+    // 같은 업체 확정 예약은 시간이 겹치면 안 돼서(ex_reservation_confirmed_overlap) 하루씩 뒤로
+    private int reservations;
 
     @BeforeEach
     void setUp() {
@@ -51,6 +69,9 @@ class AdminOperationsFlowTest {
         accounts = new TestAccounts(jdbc);
         ownerId = accounts.approvedOwner(accounts.newPhone());
         staff = accounts.adminToken(accounts.admin(accounts.newPhone()), "STAFF");
+        customerPhone = accounts.newPhone();
+        customerId = jdbc.queryForObject("INSERT INTO customer (owner_id, name, phone) VALUES (?, '김고객', ?) "
+                + "RETURNING id", Long.class, ownerId, customerPhone);
     }
 
     @AfterEach
@@ -138,6 +159,185 @@ class AdminOperationsFlowTest {
         getAs(staff, FAILED_JOBS + "?type=AI&size=101").andExpect(status().isBadRequest());
         getAs(staff, FAILED_JOBS + "?type=AI&page=-1").andExpect(status().isBadRequest());
         getAs(accounts.ownerToken(ownerId), FAILED_JOBS + "?type=AI").andExpect(status().isForbidden());
+    }
+
+    // ---------- 연동 상태 (O-07) ----------
+
+    @Test
+    @DisplayName("연동 상태 - AI·문자·푸시·지도 네 가지, 로컬·테스트는 가짜(FAKE)로 표시, 호출·실패 수를 셈")
+    void integrationStatus() throws Exception {
+        String before = integrations().andReturn().getResponse().getContentAsString();
+
+        // 최근 24시간 문자 2건(성공 1·실패 1), 보내기 전·건너뛴 것은 호출로 세지 않음
+        long reservationId = reservation("CONFIRMED");
+        customerSms(reservationId, "SENT", 1);
+        jdbc.update("INSERT INTO notification (owner_id, recipient, event_type, ref_type, ref_id, channel, dedupe_key, "
+                        + "send_status, attempt_count) VALUES "
+                        + "(?, 'CUSTOMER', 'CHANGE_APPLIED', 'RESERVATION', ?, 'SMS', ?, 'FAILED', 3), "
+                        + "(?, 'CUSTOMER', 'CANCEL', 'RESERVATION', ?, 'SMS', ?, 'PENDING', 0), "
+                        + "(?, 'CUSTOMER', 'RESULT', 'RESERVATION', ?, 'SMS', ?, 'SKIPPED', 0)",
+                ownerId, reservationId, "test-" + UUID.randomUUID(), ownerId, reservationId,
+                "test-" + UUID.randomUUID(), ownerId, reservationId, "test-" + UUID.randomUUID());
+        // AI 호출 2번(실패 1)
+        long inquiryId = inquiry();
+        long messageId = message(inquiryId, "SENT");
+        decision(inquiryId, messageId, "TIMEOUT", "READ_TIMEOUT");
+        jdbc.update("INSERT INTO ai_decision (inquiry_id, message_id, stage, action, decided_by, status) "
+                + "VALUES (?, ?, 'DECIDE', 'ASK_MORE_INFO', 'RULE', 'SUCCESS')", inquiryId, messageId);
+        // 지도 실패 1번 (지도 실패는 DB에 남지 않아 메모리에서 셈)
+        mapHealth.failure();
+
+        String after = integrations()
+                .andExpect(jsonPath("$.result.checkedAt").isNotEmpty())
+                .andExpect(jsonPath("$.result.integrations[*].name").value(contains("AI", "SMS", "WEB_PUSH", "MAP")))
+                .andExpect(jsonPath(integration("AI", "status")).value(contains("UP")))
+                .andExpect(jsonPath(integration("AI", "mode")).value(contains("FAKE")))
+                .andExpect(jsonPath(integration("SMS", "mode")).value(contains("FAKE")))
+                .andExpect(jsonPath(integration("MAP", "mode")).value(contains("FAKE")))
+                .andExpect(jsonPath(integration("MAP", "countedSince")).isNotEmpty())
+                .andExpect(jsonPath(integration("MAP", "lastFailureAt")).isNotEmpty())
+                .andExpect(jsonPath(integration("AI", "lastFailureAt")).isNotEmpty())
+                // 알림 행에는 실패 시각이 없어 비움
+                .andExpect(jsonPath(integration("SMS", "lastFailureAt")).isEmpty())
+                .andReturn().getResponse().getContentAsString();
+
+        // 다른 테스트가 남긴 행이 있어도 흔들리지 않게 늘어난 만큼만 봄
+        assertThat(count(after, "SMS", "calls") - count(before, "SMS", "calls")).isEqualTo(2);
+        assertThat(count(after, "SMS", "failures") - count(before, "SMS", "failures")).isEqualTo(1);
+        assertThat(count(after, "AI", "calls") - count(before, "AI", "calls")).isEqualTo(2);
+        assertThat(count(after, "AI", "failures") - count(before, "AI", "failures")).isEqualTo(1);
+        assertThat(count(after, "MAP", "failures") - count(before, "MAP", "failures")).isEqualTo(1);
+        // 일부만 실패했으면 DEGRADED 또는 (다른 테스트 기록 때문에) DOWN - 정상(UP)·모름(UNKNOWN)은 아님
+        assertThat(JsonPath.<List<String>>read(after, integration("SMS", "status")).getFirst())
+                .isIn("DEGRADED", "DOWN");
+        assertThat(after).doesNotContain(customerPhone);
+    }
+
+    @Test
+    @DisplayName("연동 상태 - 사장님 토큰은 403")
+    void integrationStatusForAdminsOnly() throws Exception {
+        getAs(accounts.ownerToken(ownerId), "/api/v1/admin/integrations/status").andExpect(status().isForbidden());
+    }
+
+    private ResultActions integrations() throws Exception {
+        return getAs(staff, "/api/v1/admin/integrations/status").andExpect(status().isOk());
+    }
+
+    private static String integration(String name, String field) {
+        return "$.result.integrations[?(@.name == '" + name + "')]." + field;
+    }
+
+    private static long count(String body, String name, String field) {
+        return JsonPath.<List<Number>>read(body, integration(name, field)).getFirst().longValue();
+    }
+
+    // ---------- 재처리 (O-08) ----------
+
+    @Test
+    @DisplayName("재처리 - 자동 3회를 다 쓴 고객 문자도 지금 다시 보냄 → SENT·시도 4, 다시 누르면 409 ALREADY_SUCCEEDED")
+    void retriesExhaustedSms() throws Exception {
+        long id = customerSms(reservation("CONFIRMED"), "FAILED", 3);
+
+        retry("NOTIFICATION", id)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.type").value("NOTIFICATION"))
+                .andExpect(jsonPath("$.result.jobId").value((int) id))
+                .andExpect(jsonPath("$.result.status").value("SENT"))
+                .andExpect(jsonPath("$.result.attemptCount").value(4));
+        assertThat(smsSender.lastMessage(customerPhone)).contains("방문 예약이 확정됐어요");
+
+        retry("NOTIFICATION", id)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("JOB_NOT_RETRYABLE"))
+                .andExpect(jsonPath("$.result.reason").value("ALREADY_SUCCEEDED"));
+    }
+
+    @Test
+    @DisplayName("재처리 - 또 실패하면 200 + FAILED (성공처럼 표시 안 함), 운영자 몫 2번을 다 쓰면 409 JOB_RETRY_LIMIT_EXCEEDED")
+    void retryLimit() throws Exception {
+        smsSender.failFor(customerPhone);
+        long id = customerSms(reservation("CONFIRMED"), "FAILED", 3);
+
+        retry("NOTIFICATION", id)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.status").value("FAILED"))
+                .andExpect(jsonPath("$.result.attemptCount").value(4));
+        retry("NOTIFICATION", id)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.attemptCount").value(5));
+        retry("NOTIFICATION", id)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("JOB_RETRY_LIMIT_EXCEEDED"));
+        // 한도를 넘긴 뒤에는 자동 발송기도 다시 보내지 않음
+        assertThat(jdbc.queryForObject("SELECT next_attempt_at IS NULL FROM notification WHERE id = ?",
+                Boolean.class, id)).isTrue();
+    }
+
+    @Test
+    @DisplayName("재처리 - 그사이 예약이 취소됐으면 보내지 않고 SKIPPED로 남김 → 409 STATE_CHANGED")
+    void skipsWhenReservationCanceled() throws Exception {
+        long id = customerSms(reservation("CANCELED"), "FAILED", 3);
+
+        retry("NOTIFICATION", id)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("JOB_NOT_RETRYABLE"))
+                .andExpect(jsonPath("$.result.reason").value("STATE_CHANGED"));
+        assertThat(jdbc.queryForObject("SELECT send_status FROM notification WHERE id = ?", String.class, id))
+                .isEqualTo("SKIPPED");
+        assertThat(smsSender.hasSentTo(customerPhone)).isFalse();
+    }
+
+    @Test
+    @DisplayName("재처리 - 자동 재시도를 기다리는 알림도 지금 바로 보낼 수 있음")
+    void retriesBeforeAutoRetry() throws Exception {
+        long id = customerSms(reservation("CONFIRMED"), "FAILED", 1);
+
+        retry("NOTIFICATION", id)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.status").value("SENT"))
+                .andExpect(jsonPath("$.result.attemptCount").value(2));
+    }
+
+    @Test
+    @DisplayName("재처리 - AI·메시지·사진은 409 STATE_CHANGED, 보내기 전 알림도 409, 없는 알림은 404")
+    void refusesOtherJobs() throws Exception {
+        long inquiryId = inquiry();
+        long failedMessage = message(inquiryId, "FAILED");
+        long failedAi = decision(inquiryId, failedMessage, "TIMEOUT", "READ_TIMEOUT");
+        long failedPhoto = photo(inquiryId, "FAILED");
+        long pending = customerSms(reservation("CONFIRMED"), "PENDING", 0);
+
+        for (String[] job : new String[][]{{"AI", "" + failedAi}, {"MESSAGE", "" + failedMessage},
+                {"PHOTO", "" + failedPhoto}, {"NOTIFICATION", "" + pending}}) {
+            retry(job[0], Long.parseLong(job[1]))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("JOB_NOT_RETRYABLE"))
+                    .andExpect(jsonPath("$.result.reason").value("STATE_CHANGED"));
+        }
+        retry("NOTIFICATION", 999_999_999L).andExpect(status().isNotFound());
+        mockMvc.perform(post(FAILED_JOBS + "/SMS/1/retry").header(HttpHeaders.AUTHORIZATION, "Bearer " + staff))
+                .andExpect(status().isBadRequest());
+    }
+
+    private ResultActions retry(String type, long jobId) throws Exception {
+        return mockMvc.perform(post(FAILED_JOBS + "/" + type + "/" + jobId + "/retry")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staff));
+    }
+
+    private long reservation(String status) {
+        OffsetDateTime start = VISIT.plusDays(reservations++);
+        return jdbc.queryForObject("INSERT INTO reservation (owner_id, customer_id, start_at, end_at, address, status) "
+                        + "VALUES (?, ?, ?, ?, '경기 고양시 덕양구 화정로 1', ?) RETURNING id", Long.class,
+                ownerId, customerId, start, start.plusHours(1), status);
+    }
+
+    // 예약 확정 고객 문자 - 이미 attempts번 시도한 상태
+    private long customerSms(long reservationId, String sendStatus, int attempts) {
+        return jdbc.queryForObject("INSERT INTO notification (owner_id, recipient, event_type, ref_type, ref_id, "
+                        + "channel, dedupe_key, send_status, attempt_count) "
+                        + "VALUES (?, 'CUSTOMER', 'RESERVATION_CONFIRMED', 'RESERVATION', ?, 'SMS', ?, ?, ?) RETURNING id",
+                Long.class, ownerId, reservationId,
+                "RESERVATION:" + reservationId + ":CONFIRMED:CUSTOMER:SMS", sendStatus, attempts);
     }
 
     private ResultActions list(String type) throws Exception {
