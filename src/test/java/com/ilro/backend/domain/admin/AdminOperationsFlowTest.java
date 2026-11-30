@@ -381,7 +381,7 @@ class AdminOperationsFlowTest {
     }
 
     @Test
-    @DisplayName("재처리 - AI·메시지·사진은 409 STATE_CHANGED, 보내기 전 알림도 409, 없는 알림은 404")
+    @DisplayName("재처리 - AI·메시지·사진은 409 UNSUPPORTED_TYPE, 보내기 전 알림은 409 STATE_CHANGED, 없는 알림은 404")
     void refusesOtherJobs() throws Exception {
         long inquiryId = inquiry();
         long failedMessage = message(inquiryId, "FAILED");
@@ -390,12 +390,16 @@ class AdminOperationsFlowTest {
         long pending = customerSms(reservation("CONFIRMED"), "PENDING", 0);
 
         for (String[] job : new String[][]{{"AI", "" + failedAi}, {"MESSAGE", "" + failedMessage},
-                {"PHOTO", "" + failedPhoto}, {"NOTIFICATION", "" + pending}}) {
+                {"PHOTO", "" + failedPhoto}}) {
             retry(job[0], Long.parseLong(job[1]))
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.code").value("JOB_NOT_RETRYABLE"))
-                    .andExpect(jsonPath("$.result.reason").value("STATE_CHANGED"));
+                    .andExpect(jsonPath("$.result.reason").value("UNSUPPORTED_TYPE"));
         }
+        retry("NOTIFICATION", pending)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("JOB_NOT_RETRYABLE"))
+                .andExpect(jsonPath("$.result.reason").value("STATE_CHANGED"));
         retry("NOTIFICATION", 999_999_999L).andExpect(status().isNotFound());
         mockMvc.perform(post(FAILED_JOBS + "/SMS/1/retry").header(HttpHeaders.AUTHORIZATION, "Bearer " + staff))
                 .andExpect(status().isBadRequest());

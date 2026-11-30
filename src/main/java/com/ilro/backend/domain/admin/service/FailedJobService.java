@@ -24,7 +24,7 @@ import java.util.List;
 
 // 운영 실패 작업 (O-07·O-08, 명세 4.8, BE-20) - 별도 작업 테이블 없이 각 테이블의 실패 상태를 종류별로 보여줌
 // 목록에는 ID·상태·오류 코드·횟수·시각만 - 고객 정보를 열지 않으므로 접근 기록은 남기지 않음
-// 재처리는 알림만 실제로 다시 보냄. 나머지는 서버가 다시 돌릴 것이 없어 409 JOB_NOT_RETRYABLE(STATE_CHANGED)
+// 재처리는 알림만 실제로 다시 보냄. 나머지는 수동 재처리를 지원하지 않아 409 JOB_NOT_RETRYABLE(UNSUPPORTED_TYPE)
 //   AI: 실패하면 이미 사장님 확인으로 넘어감 (놓친 분석은 AiAnalysisQueue.sweep이 자동으로 다시 함)
 //   메시지: 저장되면 바로 SENT라 실패가 남지 않음 / 사진: 파일이 고객 기기에 있어 고객이 다시 올려야 함
 @Slf4j
@@ -45,7 +45,7 @@ public class FailedJobService {
     public FailedJobRetryResponse retry(AuthPrincipal principal, FailedJobType type, Long jobId) {
         Admin admin = adminAccess.require(principal);
         if (type != FailedJobType.NOTIFICATION) {
-            throw notRetryable("STATE_CHANGED");
+            throw notRetryable("UNSUPPORTED_TYPE");
         }
         RetryResult result = dispatcher.retry(jobId);
         log.info("Failed job retry: adminId={}, type={}, jobId={}, result={}", admin.getId(), type, jobId,
