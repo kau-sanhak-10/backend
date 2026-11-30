@@ -54,6 +54,11 @@ public class CustomerReservationService {
     }
 
     @Transactional(readOnly = true)
+    public void requireAccess(AuthPrincipal principal, Long reservationId) {
+        access.find(principal, reservationId);
+    }
+
+    @Transactional(readOnly = true)
     public CustomerReservationDetailResponse detail(AuthPrincipal principal, Long reservationId) {
         Reservation reservation = access.find(principal, reservationId);
         // 기한이 지난 제안은 상태가 아직 PROPOSED여도 진행 중 변경으로 보여 주지 않음
