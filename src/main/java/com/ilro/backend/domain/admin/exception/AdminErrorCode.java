@@ -10,7 +10,9 @@ import org.springframework.http.HttpStatus;
 @RequiredArgsConstructor
 public enum AdminErrorCode implements ErrorCode {
 
-    // result: reason - ALREADY_SUCCEEDED(이미 보냄) · STATE_CHANGED(원래 문의·예약 상태가 바뀌어 보낼 필요가 없음)
+    // result: reason - ALREADY_SUCCEEDED(이미 보냄)
+    // · STATE_CHANGED(실패 상태가 아님 - 원래 문의·예약 상태가 바뀌어 보낼 필요가 없거나(SKIPPED로 남김),
+    //   아직 보내기 전(PENDING, 시도 0번)이라 자동 발송기가 보낼 차례)
     // · UNSUPPORTED_TYPE(AI·메시지·사진 - 수동 재처리를 지원하지 않는 종류, 프론트는 재처리 버튼을 안 띄움)
     JOB_NOT_RETRYABLE(HttpStatus.CONFLICT, "JOB_NOT_RETRYABLE", "다시 처리할 수 없는 작업입니다"),
     // 자동 재시도와 운영자 재처리 몫을 다 씀 - 수동 확인 (사장님이 고객에게 직접 연락 등)
