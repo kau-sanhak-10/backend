@@ -6,6 +6,7 @@ import com.ilro.backend.domain.reservation.service.TravelTimes;
 import com.ilro.backend.infra.map.GeoPoint;
 import com.ilro.backend.infra.map.MapClient;
 import com.ilro.backend.infra.map.MapClient.TravelEstimate;
+import com.ilro.backend.infra.map.MapHealth;
 import com.ilro.backend.infra.map.ServiceAreaMatch;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -211,7 +212,7 @@ class MapLookupTest {
     }
 
     private MapLookup lookup(int maxEntries) {
-        return new MapLookup(map, clock, Duration.ofHours(6), Duration.ofMinutes(1), maxEntries);
+        return new MapLookup(map, new MapHealth(clock), clock, Duration.ofHours(6), Duration.ofMinutes(1), maxEntries);
     }
 
     private static GeoPoint point(String lat, String lng) {

@@ -38,6 +38,18 @@ public class ScriptedAiClient implements AiAnalyzeClient {
         return List.copyOf(timeouts);
     }
 
+    // 상태 확인(/health) 답 - 테스트가 바꿔 가며 씀 (O-07)
+    private volatile boolean healthy = true;
+
+    public void healthy(boolean healthy) {
+        this.healthy = healthy;
+    }
+
+    @Override
+    public boolean isHealthy(Duration timeout) {
+        return healthy;
+    }
+
     @Override
     public AiCallResult analyze(AnalyzeRequest request, Duration timeout) {
         Function<AnalyzeRequest, AiCallResult> answer;

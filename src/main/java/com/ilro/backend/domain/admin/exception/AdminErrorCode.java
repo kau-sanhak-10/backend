@@ -1,0 +1,28 @@
+package com.ilro.backend.domain.admin.exception;
+
+import com.ilro.backend.global.exception.ErrorCode;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+
+// 운영 오류 코드 (명세 3.7) - 접근 기록·개인정보 삭제 (O-09, BE-19), 실패 작업 재처리 (O-08, BE-20)
+@Getter
+@RequiredArgsConstructor
+public enum AdminErrorCode implements ErrorCode {
+
+    // result: reason - ALREADY_SUCCEEDED(이미 보냄) · STATE_CHANGED(원래 문의·예약 상태가 바뀌어 보낼 필요가 없음,
+    // 또는 서버가 다시 돌릴 수 없는 종류)
+    JOB_NOT_RETRYABLE(HttpStatus.CONFLICT, "JOB_NOT_RETRYABLE", "다시 처리할 수 없는 작업입니다"),
+    // 자동 재시도와 운영자 재처리 몫을 다 씀 - 수동 확인 (사장님이 고객에게 직접 연락 등)
+    JOB_RETRY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "JOB_RETRY_LIMIT_EXCEEDED", "재시도 횟수를 넘었습니다. 직접 확인해 주세요"),
+
+    // result: reasons [{inquiryId, reason}] - 처리 근거가 없거나 미처리 문의·진행 중 예약이 있음. 하나라도 걸리면 아무것도 지우지 않음
+    PRIVACY_DELETE_NOT_ALLOWED(HttpStatus.UNPROCESSABLE_CONTENT, "PRIVACY_DELETE_NOT_ALLOWED",
+            "지금은 지울 수 없는 문의가 있습니다"),
+    // CloudWatch에서 접근 기록을 읽지 못함 - 0건으로 답하지 않음
+    ACCESS_LOG_QUERY_FAILED(HttpStatus.BAD_GATEWAY, "ACCESS_LOG_QUERY_FAILED", "접근 기록을 불러오지 못했습니다");
+
+    private final HttpStatus status;
+    private final String code;
+    private final String message;
+}

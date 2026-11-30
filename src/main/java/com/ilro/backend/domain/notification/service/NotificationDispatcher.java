@@ -122,12 +122,7 @@ public class NotificationDispatcher {
             return false;
         }
         // ② 트랜잭션 밖에서 발송
-        Result result = switch (plan) {
-            case Skip skip -> Result.of(Outcome.SKIPPED, skip.reason());
-            case Sms sms -> smsSender.send(sms.phone(), sms.text()) == SmsSendResult.SENT
-                    ? Result.of(Outcome.SENT, null) : Result.of(Outcome.FAILED, "sms failed");
-            case Push push -> push(push.ownerId());
-        };
+        Result result = send(plan);
         // ③ 결과 저장 - 없어진 구독은 알림 상태와 상관없이 지움
         writeTx.executeWithoutResult(status -> {
             result.goneEndpoints().forEach(subscriptionRepository::deleteByEndpoint);
@@ -139,6 +134,90 @@ public class NotificationDispatcher {
             log.info("Notification {}: notificationId={}, reason={}", result.outcome(), id, result.reason());
         }
         return true;
+    }
+
+    // 운영자 재처리 결과 (O-08) - DONE이면 status·attemptCount가 다시 보낸 뒤의 값
+    // IN_PROGRESS: 같은 알림을 다른 재처리 요청이 지금 보내는 중 (연달아 누름 등)
+    public enum RetryKind { DONE, NOT_FOUND, ALREADY_SENT, IN_PROGRESS, STATE_CHANGED, LIMIT_REACHED }
+
+    public record RetryResult(RetryKind kind, NotificationSendStatus status, int attemptCount) {
+    }
+
+    // 잡은 결과 - refused가 있으면 보내지 않음
+    private record Claim(RetryResult refused, Plan plan, int attemptCount) {
+
+        static Claim refuse(RetryKind kind, Notification notification) {
+            return new Claim(new RetryResult(kind, notification.getSendStatus(), notification.getAttemptCount()),
+                    null, 0);
+        }
+    }
+
+    // 운영자 재처리 (O-08, 명세 4.8·5.10, BE-20) - 실패한 알림 한 건을 지금 바로 보냄
+    // 자동 재시도(3회)를 다 쓴 알림도 운영자 몫으로 2번 더 (Notification.MAX_ADMIN_ATTEMPTS)
+    // 자동 발송과 같은 3단계: ① 행을 잠그고 최신 상태로 판단·잡기 ② 트랜잭션 밖에서 발송 ③ 결과 저장
+    // 행 잠금은 ①이 끝나면 풀림 - 그래서 ①에서 '보내는 중'(PENDING + 잡아 둔 시간)으로 바꿔 두고,
+    // 그동안 온 같은 알림의 재처리는 IN_PROGRESS로 거절 (연달아 눌러도 한 번만 보냄)
+    public RetryResult retry(Long id) {
+        // ① 보낼 수 있는지 + 최신 상태 확인 - 보낼 필요가 없어졌으면 SKIPPED로 남기고 그만
+        Claim claim = writeTx.execute(status -> {
+            Instant now = clock.instant();
+            Notification notification = notificationRepository.findLockedById(id)
+                    .filter(found -> CHANNELS.contains(found.getChannel()))
+                    .orElse(null);
+            if (notification == null) {
+                return new Claim(new RetryResult(RetryKind.NOT_FOUND, null, 0), null, 0);
+            }
+            if (notification.getSendStatus() == NotificationSendStatus.SENT) {
+                return Claim.refuse(RetryKind.ALREADY_SENT, notification);
+            }
+            if (notification.isAdminSending(now)) {
+                return Claim.refuse(RetryKind.IN_PROGRESS, notification);
+            }
+            if (notification.getAttemptCount() >= Notification.MAX_ADMIN_ATTEMPTS) {
+                return Claim.refuse(RetryKind.LIMIT_REACHED, notification);
+            }
+            if (!notification.isAdminRetryable(now)) {
+                // 보내기 전(PENDING, 시도 0번)이거나 이미 건너뜀(SKIPPED) - 실패 작업이 아님
+                return Claim.refuse(RetryKind.STATE_CHANGED, notification);
+            }
+            Plan plan = planner.plan(notification, now);
+            if (plan instanceof Skip skip) {
+                notification.markSkipped();
+                log.info("Notification retry skipped: notificationId={}, reason={}", id, skip.reason());
+                return Claim.refuse(RetryKind.STATE_CHANGED, notification);
+            }
+            notification.claimForAdminRetry(now);
+            return new Claim(null, plan, notification.getAttemptCount());
+        });
+        if (claim.refused() != null) {
+            return claim.refused();
+        }
+        // ② 트랜잭션 밖에서 발송
+        Result result = send(claim.plan());
+        // ③ 결과 저장 - 내가 잡아 둔 그대로일 때만(보내는 중 + 같은 횟수)
+        // 잡아 둔 시간이 지나 다른 곳이 이미 처리했으면 덮어쓰지 않고 지금 값을 돌려줌
+        RetryResult saved = writeTx.execute(status -> {
+            result.goneEndpoints().forEach(subscriptionRepository::deleteByEndpoint);
+            Notification notification = notificationRepository.findLockedById(id).orElseThrow();
+            if (notification.getSendStatus() == NotificationSendStatus.PENDING
+                    && notification.getAttemptCount() == claim.attemptCount()) {
+                apply(notification, result.outcome(), clock.instant());
+            }
+            return new RetryResult(RetryKind.DONE, notification.getSendStatus(), notification.getAttemptCount());
+        });
+        log.info("Notification retried by admin: notificationId={}, outcome={}, reason={}", id, result.outcome(),
+                result.reason());
+        return saved;
+    }
+
+    // 결정대로 보냄 - Skip은 보내지 않고 그대로 SKIPPED
+    private Result send(Plan plan) {
+        return switch (plan) {
+            case Skip skip -> Result.of(Outcome.SKIPPED, skip.reason());
+            case Sms sms -> smsSender.send(sms.phone(), sms.text()) == SmsSendResult.SENT
+                    ? Result.of(Outcome.SENT, null) : Result.of(Outcome.FAILED, "sms failed");
+            case Push push -> push(push.ownerId());
+        };
     }
 
     // 사장님의 모든 기기로 - 하나라도 받으면 SENT, 살아 있는 구독이 없으면 SKIPPED, 나머지 실패면 FAILED

@@ -4,6 +4,7 @@ import com.ilro.backend.domain.reservation.exception.MapUnavailableException;
 import com.ilro.backend.infra.map.GeoPoint;
 import com.ilro.backend.infra.map.MapClient;
 import com.ilro.backend.infra.map.MapClient.TravelEstimate;
+import com.ilro.backend.infra.map.MapHealth;
 import com.ilro.backend.infra.map.ServiceAreaMatch;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,6 +33,8 @@ import java.util.OptionalInt;
 public class MapLookup {
 
     private final MapClient mapClient;
+    // 지도를 실제로 부른 결과를 셈 - 운영 연동 상태(O-07)에 보여 줌
+    private final MapHealth mapHealth;
     private final Clock clock;
     private final Duration travelTtl;
     private final Duration failureTtl;
@@ -51,11 +54,12 @@ public class MapLookup {
         }
     }
 
-    public MapLookup(MapClient mapClient, Clock clock,
+    public MapLookup(MapClient mapClient, MapHealth mapHealth, Clock clock,
                      @Value("${app.map.travel-cache-ttl}") Duration travelTtl,
                      @Value("${app.map.failure-cache-ttl}") Duration failureTtl,
                      @Value("${app.map.travel-cache-size}") int maxEntries) {
         this.mapClient = mapClient;
+        this.mapHealth = mapHealth;
         this.clock = clock;
         this.travelTtl = travelTtl;
         this.failureTtl = failureTtl;
@@ -120,12 +124,15 @@ public class MapLookup {
             match = mapClient.matchServiceArea(point, regionCodes);
         } catch (RuntimeException e) {
             log.warn("지도 서비스 지역 판별 실패 - 지도 장애로 처리: {}", e.getClass().getSimpleName());
+            mapHealth.failure();
             throw new MapUnavailableException();
         }
         if (match == null) {
             log.warn("지도 서비스 지역 값이 없음 - 지도 장애로 처리");
+            mapHealth.failure();
             throw new MapUnavailableException();
         }
+        mapHealth.success();
         return match;
     }
 
@@ -144,6 +151,7 @@ public class MapLookup {
                 log.warn("지도 이동시간 값이 약속(0 이상 분, 모르면 빈 값)과 달라 지도 장애로 처리: {}", estimate);
                 return failed(now);
             }
+            mapHealth.success();
             return new Cached(estimate, false, now.plus(estimate.isPresent() ? travelTtl : failureTtl));
         } catch (RuntimeException e) {
             log.warn("지도 이동시간 조회 실패 - 지도 장애로 처리: {}", e.getClass().getSimpleName());
@@ -152,6 +160,7 @@ public class MapLookup {
     }
 
     private Cached failed(Instant now) {
+        mapHealth.failure();
         return new Cached(Optional.empty(), true, now.plus(failureTtl));
     }
 }
