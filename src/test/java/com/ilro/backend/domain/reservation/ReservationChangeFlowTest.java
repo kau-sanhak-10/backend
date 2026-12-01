@@ -101,6 +101,28 @@ class ReservationChangeFlowTest {
     }
 
     @Test
+    @DisplayName("변경 주소 검색은 예약 조회 인증을 마친 본인만 허용")
+    void addressSearchRequiresReservationAccess() throws Exception {
+        Customer customer = customer();
+        Customer other = customer();
+        long reservationId = reservation(customer, monday, 10);
+        String path = "/api/v1/customer/reservations/" + reservationId + "/addresses";
+
+        mockMvc.perform(get(path).param("query", "항공대학로")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customer.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.addresses").isArray());
+        mockMvc.perform(get(path).param("query", "항공대학로")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + other.token()))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get(path).param("query", "항공대학로"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get(path).param("query", " ")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customer.token()))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     @DisplayName("요청 → 제안 → 수락 - APPLIED일 때만 예약이 바뀌고 version +1, 이력·알림, 같은 수락은 200")
     void requestProposeAccept() throws Exception {
         Customer customer = customer();
