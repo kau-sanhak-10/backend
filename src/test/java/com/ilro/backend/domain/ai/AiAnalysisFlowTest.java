@@ -560,6 +560,35 @@ class AiAnalysisFlowTest {
     }
 
     @Test
+    @DisplayName("예약을 확정·취소한 뒤 도착한 AI 가능시간 응답은 폐기하고 새 예약을 만들지 않음")
+    void lateScheduleReplyDoesNotRestoreCanceledReservation() throws Exception {
+        Session session = startInquiry();
+        send(session, "가능한 방문시간 알려 주세요.");
+        AiAnalysisStore.Snapshot pending = store.prepare(session.inquiryId()).orElseThrow();
+        // 이미 시작된 분석의 응답을 받기 전에 예약 확정이 끝난 상태를 준비한다.
+        jdbc.update("UPDATE inquiry SET status = 'BOOKED' WHERE id = ?", session.inquiryId());
+        long reservationId = jdbc.queryForObject("""
+                INSERT INTO reservation (inquiry_id, owner_id, start_at, end_at, status)
+                VALUES (?, ?, CURRENT_TIMESTAMP + interval '1 day',
+                        CURRENT_TIMESTAMP + interval '25 hours', 'CONFIRMED') RETURNING id
+                """, Long.class, session.inquiryId(), ownerId);
+
+        postAs(accounts.ownerToken(ownerId), "/api/v1/owner/reservations/" + reservationId + "/cancel",
+                "{\"version\":0,\"reason\":\"고객 일정 변경\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.status").value("CANCELED"));
+        assertThat(store.apply(pending, ok(answer("CHECK_SCHEDULE", "DONE").build(pending.request()))))
+                .isEqualTo(AiAnalysisStore.State.DONE);
+
+        assertThat(decisionStatuses(session)).containsExactly("STALE");
+        assertThat(aiMessages(session)).isZero();
+        assertThat(notifications(session)).isZero();
+        assertThat(inquiry(session)).containsEntry("status", "BOOKED");
+        assertThat(jdbc.queryForList("SELECT status FROM reservation WHERE inquiry_id = ?", String.class,
+                session.inquiryId())).containsExactly("CANCELED");
+    }
+
+    @Test
     @DisplayName("분석 중 사장님 응대로 바뀌면 결과를 적용하지 않고 더 부르지 않음")
     void ownerTakesOverDuringCall() throws Exception {
         Session session = startInquiry();
