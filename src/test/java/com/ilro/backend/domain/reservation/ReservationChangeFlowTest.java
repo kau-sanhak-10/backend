@@ -1,13 +1,18 @@
 package com.ilro.backend.domain.reservation;
 
+import com.ilro.backend.domain.notification.service.NotificationDispatcher;
+import com.ilro.backend.support.CapturingSmsSender;
 import com.ilro.backend.support.TestAccounts;
+import com.ilro.backend.support.TestSmsConfig;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -48,6 +53,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 // 예약 변경 요청·제안·수락·거절·닫기와 즉시 취소 (C-15·C-16·C-17·B-19·B-20·B-21, 명세 2.4·5.3·5.4, BE-12)
 // 로컬 프로필이라 가짜 지도(FakeMapClient): 같은 좌표는 이동 0분, 서비스 지역을 정했으면 지역 안
 @SpringBootTest
+@Import(TestSmsConfig.class)
 class ReservationChangeFlowTest {
 
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
@@ -58,6 +64,15 @@ class ReservationChangeFlowTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private NotificationDispatcher dispatcher;
+
+    @Autowired
+    private CapturingSmsSender smsSender;
+
+    @Value("${app.intake.base-url}")
+    private String intakeBaseUrl;
 
     private MockMvc mockMvc;
     private TestAccounts accounts;
@@ -682,6 +697,40 @@ class ReservationChangeFlowTest {
         cancelAs(customer().token(), "/api/v1/customer/reservations/" + completed + "/cancel", "{\"version\":0}")
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("RESERVATION_NOT_FOUND"));
+    }
+
+    @Test
+    @DisplayName("고객 문자 - 변경 제안, 수락 결과, 사장님 취소를 등록 번호에 한 번씩 발송")
+    void customerReceivesReservationChangeAndCancellationSms() throws Exception {
+        Customer customer = customer();
+        Customer other = customer();
+        long reservationId = reservation(customer, monday, 10);
+        String link = intakeBaseUrl + "/customer/" + accounts.linkToken(ownerId);
+        long changeId = proposedChange(customer, reservationId, time(monday, "14:00"));
+        dispatcher.dispatchDue();
+        assertThat(smsSender.lastMessage(customer.phone())).contains("방문 시간 변경을 제안했어요", "오후 2:00", link);
+        assertThat(reservationRow(reservationId)).containsEntry("version", 0).containsEntry("start_ok", true);
+
+        accept(customer, reservationId, changeId, 0).andExpect(status().isOk());
+        accept(customer, reservationId, changeId, 0).andExpect(status().isOk());
+        dispatcher.dispatchDue();
+        assertThat(smsSender.lastMessage(customer.phone())).contains("방문 시간이 변경됐어요", "오후 2:00", link);
+
+        String cancelPath = "/api/v1/owner/reservations/" + reservationId + "/cancel";
+        cancelAs(ownerToken, cancelPath, "{\"version\":1,\"reason\":\"자재 입고 지연\"}").andExpect(status().isOk());
+        cancelAs(ownerToken, cancelPath, "{\"version\":1,\"reason\":\"자재 입고 지연\"}").andExpect(status().isOk());
+        dispatcher.dispatchDue();
+        dispatcher.dispatchDue();
+        assertThat(smsSender.lastMessage(customer.phone()))
+                .contains("방문 예약이 취소됐어요", link)
+                .doesNotContain("김고객", ADDRESS, "자재 입고 지연");
+        assertThat(smsSender.hasSentTo(other.phone())).isFalse();
+        assertThat(jdbc.queryForList("SELECT event_type || ':' || send_status || ':' || attempt_count "
+                        + "FROM notification WHERE ref_id = ? AND ref_type = 'RESERVATION' "
+                        + "AND recipient = 'CUSTOMER' AND channel = 'SMS' ORDER BY id", String.class, reservationId))
+                .containsExactly("CHANGE_PROPOSED:SENT:1", "CHANGE_APPLIED:SENT:1", "RESERVATION_CANCELED:SENT:1");
+        mockMvc.perform(get("/api/v1/customer/reservations/" + reservationId))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
