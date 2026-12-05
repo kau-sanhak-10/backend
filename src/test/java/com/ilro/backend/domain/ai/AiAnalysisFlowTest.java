@@ -662,6 +662,50 @@ class AiAnalysisFlowTest {
     }
 
     @Test
+    @DisplayName("AI 서버가 알려 준 실패 단계·버전을 기록에 남김, 성공이면 쓴 매뉴얼 버전 (AI-08)")
+    void storesFailedStageAndVersions() throws Exception {
+        Session failed = startInquiry();
+        send(failed, "물이 새요");
+        ai.then(request -> AiCallResult.failure(Outcome.TIMEOUT, true, null, "AI_MODEL_TIMEOUT", 30,
+                        new AiCallResult.Failure("EXTRACT", "intake-ai05-v5", "rules-ai05-v5", "manual@9f1c", null)))
+                // 모르는 단계 이름은 버리고, 알려 주지 않은 버전은 비워 둠 (기록 자체는 남김)
+                .then(request -> AiCallResult.failure(Outcome.FAILED, false, null, "AI_MODEL_ERROR", 30,
+                        new AiCallResult.Failure("PLAN", null, null, null, "claude-haiku-4-5")));
+
+        analysisService.analyze(failed.inquiryId());
+        analysisService.analyze(failed.inquiryId());
+
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT status, stage, failed_stage, prompt_version, "
+                + "rule_version, manual_version, model_name FROM ai_decision WHERE inquiry_id = ? ORDER BY id",
+                failed.inquiryId());
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(0)).containsEntry("status", "TIMEOUT").containsEntry("stage", "DECIDE")
+                .containsEntry("failed_stage", "EXTRACT").containsEntry("prompt_version", "intake-ai05-v5")
+                .containsEntry("rule_version", "rules-ai05-v5").containsEntry("manual_version", "manual@9f1c")
+                .containsEntry("model_name", null);
+        assertThat(rows.get(1)).containsEntry("status", "FAILED").containsEntry("failed_stage", null)
+                .containsEntry("prompt_version", null).containsEntry("rule_version", null)
+                .containsEntry("manual_version", null).containsEntry("model_name", "claude-haiku-4-5");
+
+        // 성공 - 매뉴얼을 썼으면 그 버전, 안 썼으면 null. 실패 단계는 늘 비어 있음
+        Session withManual = startInquiry();
+        send(withManual, "E297이 떠요");
+        ai.then(reply(answer("COMPLETE", "DONE").manual("manual@9f1c")));
+        analysisService.analyze(withManual.inquiryId());
+        assertThat(jdbc.queryForMap("SELECT status, failed_stage, manual_version FROM ai_decision "
+                + "WHERE inquiry_id = ?", withManual.inquiryId()))
+                .containsEntry("status", "SUCCESS").containsEntry("failed_stage", null)
+                .containsEntry("manual_version", "manual@9f1c");
+
+        Session withoutManual = startInquiry();
+        send(withoutManual, "물이 새요");
+        ai.then(reply(answer("COMPLETE", "DONE")));
+        analysisService.analyze(withoutManual.inquiryId());
+        assertThat(jdbc.queryForMap("SELECT status, manual_version FROM ai_decision WHERE inquiry_id = ?",
+                withoutManual.inquiryId())).containsEntry("status", "SUCCESS").containsEntry("manual_version", null);
+    }
+
+    @Test
     @DisplayName("다시 불러도 같은 실패(권한·크레딧·할당량 등)는 한 번만 부르고 사장님 확인")
     void noRetryForPermanentFailure() throws Exception {
         Session session = startInquiry();
@@ -1022,6 +1066,7 @@ class AiAnalysisFlowTest {
         private String category;
         private boolean safety;
         private String decidedBy = "EXTERNAL_API";
+        private String manualVersion;
 
         private Answer(String action, String ruleReason) {
             this.action = action;
@@ -1068,6 +1113,12 @@ class AiAnalysisFlowTest {
             return this;
         }
 
+        // 매뉴얼을 쓴 답 (AI-08) - 안 부르면 null
+        Answer manual(String manualVersion) {
+            this.manualVersion = manualVersion;
+            return this;
+        }
+
         AnalyzeResult build(AnalyzeRequest request) {
             return new AnalyzeResult(request.requestId(), request.inquiryId(), request.inputVersion(), "rules@abc123",
                     "v5.2", decidedBy, "claude-haiku-4-5", new AnalyzeResult.Usage(1200, 900, 120), facts,
@@ -1075,7 +1126,7 @@ class AiAnalysisFlowTest {
                     new AnalyzeResult.WorkCategoryDecision(category, category == null ? "UNCONFIRMED" : "CONFIRMED"),
                     new AnalyzeResult.Safety(safety, safety ? List.of("GAS_SMELL") : List.of()), "ANSWER",
                     new AnalyzeResult.NextAction(action, ruleReason, targets, "test"),
-                    new AnalyzeResult.Reply("확인했어요."), new BigDecimal("0.876"), analyzed);
+                    new AnalyzeResult.Reply("확인했어요."), new BigDecimal("0.876"), analyzed, manualVersion);
         }
     }
 
