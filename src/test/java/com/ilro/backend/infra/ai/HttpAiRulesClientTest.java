@@ -7,6 +7,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -129,6 +131,43 @@ class HttpAiRulesClientTest {
                 .satisfies(e -> assertThat(((AiRulesUnavailableException) e).reason()).isEqualTo("INVALID_RESULT"));
         assertThatThrownBy(() -> client.history(0, 20)).isInstanceOf(AiRulesUnavailableException.class)
                 .satisfies(e -> assertThat(((AiRulesUnavailableException) e).reason()).isEqualTo("INVALID_RESULT"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @DisplayName("이력 - 쪽 계산이 안 맞거나 커밋 메시지·작성자가 빠지면 실패 (CodeRabbit #81)")
+    @CsvSource(delimiter = '|', value = {
+            // 21건·20개씩이면 2쪽인데 0쪽을 마지막이라고 함 → 화면이 1쪽을 안 불러 이력이 빠짐
+            "isLast가 틀림 | 21 | 2 | true | \"message\":\"m\",\"author\":\"a\"",
+            "totalPages가 틀림 | 21 | 1 | true | \"message\":\"m\",\"author\":\"a\"",
+            "message 없음 | 1 | 1 | true | \"author\":\"a\"",
+            "author 없음 | 1 | 1 | true | \"message\":\"m\""
+    })
+    void invalidHistory(String name, int totalElements, int totalPages, boolean isLast, String entryFields)
+            throws Exception {
+        start(exchange -> respond(exchange, 200, """
+                {"success":true,"code":"OK","message":"요청 성공","result":{
+                  "content":[{"commitSha":"%s",%s,"committedAt":"2026-12-01T10:00:00+09:00",
+                              "deployed":true,"isCurrent":true}],
+                  "page":0,"size":20,"totalElements":%d,"totalPages":%d,"isLast":%b}}
+                """.formatted(SHA, entryFields, totalElements, totalPages, isLast)));
+
+        assertThatThrownBy(() -> client(Duration.ofSeconds(2)).history(0, 20))
+                .isInstanceOf(AiRulesUnavailableException.class)
+                .satisfies(e -> assertThat(((AiRulesUnavailableException) e).reason()).isEqualTo("INVALID_RESULT"));
+    }
+
+    @Test
+    @DisplayName("이력이 0건이면 0쪽이 마지막 - 빈 목록 그대로 성공 (실패가 아니라 정말 이력이 없음)")
+    void emptyHistory() throws Exception {
+        start(exchange -> respond(exchange, 200, """
+                {"success":true,"code":"OK","message":"요청 성공","result":{
+                  "content":[],"page":0,"size":20,"totalElements":0,"totalPages":0,"isLast":true}}
+                """));
+
+        RulesHistory history = client(Duration.ofSeconds(2)).history(0, 20);
+
+        assertThat(history.content()).isEmpty();
+        assertThat(history.isLast()).isTrue();
     }
 
     @Test

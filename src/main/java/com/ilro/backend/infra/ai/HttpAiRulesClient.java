@@ -76,11 +76,13 @@ public class HttpAiRulesClient implements AiRulesClient {
     public RulesHistory history(int page, int size) {
         URI uri = URI.create(baseUrl + HISTORY_PATH + "?page=" + page + "&size=" + size);
         RulesHistory found = read(uri, historyTimeout, RulesHistory.class);
-        // 요청한 쪽이 아닌 답, 칸이 빠진 답은 믿지 않음
+        // 요청한 쪽이 아닌 답, 칸이 빠진 답, 쪽 계산이 안 맞는 답은 믿지 않음
+        // (isLast가 틀리면 화면이 다음 쪽을 안 불러 이력이 빠짐 - AI 계산 (page+1)*size >= total과 같은 식으로 확인)
         if (found.content() == null || found.page() == null || found.page() != page
                 || found.size() == null || found.size() != size
                 || found.totalElements() == null || found.totalElements() < 0
-                || found.totalPages() == null || found.totalPages() < 0 || found.isLast() == null
+                || found.totalPages() == null || found.totalPages() != (found.totalElements() + size - 1) / size
+                || found.isLast() == null || found.isLast() != (page + 1 >= found.totalPages())
                 || found.content().stream().anyMatch(HttpAiRulesClient::invalid)) {
             throw new AiRulesUnavailableException("INVALID_RESULT");
         }
@@ -92,8 +94,10 @@ public class HttpAiRulesClient implements AiRulesClient {
                 found.isLast());
     }
 
+    // message·author는 AI 계약상 항상 문자열 (빈 문자열은 허용 - GitHub 커밋 정보 그대로)
     private static boolean invalid(HistoryEntry entry) {
         return entry == null || !isCommitSha(entry.commitSha()) || entry.committedAt() == null
+                || entry.message() == null || entry.author() == null
                 || entry.deployed() == null || entry.isCurrent() == null;
     }
 
