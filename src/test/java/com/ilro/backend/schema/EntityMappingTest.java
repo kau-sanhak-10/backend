@@ -100,7 +100,7 @@ class EntityMappingTest {
                 .map(entity -> entity.getJavaType().getAnnotation(Table.class).name())
                 .collect(Collectors.toList());
 
-        assertThat(entityTables).hasSize(26).containsExactlyInAnyOrderElementsOf(tables);
+        assertThat(entityTables).hasSize(27).containsExactlyInAnyOrderElementsOf(tables);
     }
 
     @Test

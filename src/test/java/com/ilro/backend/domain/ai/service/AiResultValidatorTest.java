@@ -143,7 +143,7 @@ class AiResultValidatorTest {
     private static AnalyzeResult withAnalyzedPhotos(AnalyzeResult r, List<Long> photoIds) {
         return new AnalyzeResult(r.requestId(), r.inquiryId(), r.inputVersion(), r.ruleVersion(), r.promptVersion(),
                 r.decidedBy(), r.modelName(), r.usage(), r.facts(), r.conflicts(), r.interpretations(),
-                r.workCategory(), r.safety(), r.intent(), r.nextAction(), r.reply(), r.confidence(), photoIds);
+                r.workCategory(), r.safety(), r.intent(), r.nextAction(), r.reply(), r.confidence(), photoIds, r.manualVersion());
     }
 
     private static Optional<String> factViolation(Fact fact) {
@@ -164,13 +164,13 @@ class AiResultValidatorTest {
                 List.of(), List.of(), new AnalyzeResult.WorkCategoryDecision("REPAIR", "CONFIRMED"),
                 new AnalyzeResult.Safety(false, List.of()), "ANSWER",
                 new AnalyzeResult.NextAction("COMPLETE", "DONE", List.of(), "ok"), new AnalyzeResult.Reply("확인"),
-                new BigDecimal("0.9"), List.of());
+                new BigDecimal("0.9"), List.of(), null);
     }
 
     private static AnalyzeResult copy(AnalyzeResult r, String requestId, Long inquiryId, Long inputVersion) {
         return new AnalyzeResult(requestId, inquiryId, inputVersion, r.ruleVersion(), r.promptVersion(),
                 r.decidedBy(), r.modelName(), r.usage(), r.facts(), r.conflicts(), r.interpretations(),
-                r.workCategory(), r.safety(), r.intent(), r.nextAction(), r.reply(), r.confidence(), r.analyzedPhotoIds());
+                r.workCategory(), r.safety(), r.intent(), r.nextAction(), r.reply(), r.confidence(), r.analyzedPhotoIds(), r.manualVersion());
     }
 
     private static AnalyzeResult with(AnalyzeResult r, String action, String ruleReason, String decidedBy,
@@ -179,6 +179,6 @@ class AiResultValidatorTest {
         return new AnalyzeResult(r.requestId(), r.inquiryId(), r.inputVersion(), r.ruleVersion(), r.promptVersion(),
                 decidedBy, r.modelName(), r.usage(), r.facts(), r.conflicts(), r.interpretations(), category,
                 r.safety(), r.intent(), new AnalyzeResult.NextAction(action, ruleReason, List.of(), "ok"),
-                new AnalyzeResult.Reply(reply), confidence, r.analyzedPhotoIds());
+                new AnalyzeResult.Reply(reply), confidence, r.analyzedPhotoIds(), r.manualVersion());
     }
 }

@@ -1,6 +1,7 @@
 package com.ilro.backend.infra.ai;
 
 import com.ilro.backend.domain.inquiry.entity.MessageSender;
+import com.ilro.backend.infra.ai.AiCallResult.Failure;
 import com.ilro.backend.infra.ai.AiCallResult.Outcome;
 import com.ilro.backend.infra.ai.AnalyzeRequest.MessageItem;
 import com.ilro.backend.infra.ai.AnalyzeResult.Evidence;
@@ -21,6 +22,7 @@ import java.util.Optional;
 // (10/26 "명세 기반 가짜 응답으로 병렬 개발한 뒤 11/3~11/9 연결")
 // 증상이 아직 없으면 마지막 고객 메시지를 증상으로 받아 적고, 증상이 있으면 방문 시간 고르기로 넘김
 // 실패 흉내: 마지막 고객 메시지에 #fake-timeout · #fake-invalid · #fake-error · #fake-escalate · #fake-safety
+//   실패 단계(AI-08)도 흉내: #fake-timeout은 EXTRACT, #fake-invalid는 DECIDE, #fake-error는 단계 모름(null)
 // 운영(prod)에선 만들지 않음 - 설정을 fake로 바꿔도 AI 클라이언트가 없어 서버가 뜨지 않음 (실제 고객에게 가짜 답 금지)
 @Component
 @Profile("!prod")
@@ -51,10 +53,12 @@ public class FakeAiAnalyzeClient implements AiAnalyzeClient {
                 .reduce((first, second) -> second);
         String text = last.map(MessageItem::content).orElse("").strip();
         if (text.contains("#fake-timeout")) {
-            return AiCallResult.failure(Outcome.TIMEOUT, true, null, "AI_MODEL_TIMEOUT", 0);
+            return AiCallResult.failure(Outcome.TIMEOUT, true, null, "AI_MODEL_TIMEOUT", 0,
+                    new Failure("EXTRACT", "fake", "fake", null, null));
         }
         if (text.contains("#fake-invalid")) {
-            return AiCallResult.failure(Outcome.INVALID_OUTPUT, true, null, "AI_OUTPUT_INVALID", 0);
+            return AiCallResult.failure(Outcome.INVALID_OUTPUT, true, null, "AI_OUTPUT_INVALID", 0,
+                    new Failure("DECIDE", "fake", "fake", null, "fake"));
         }
         if (text.contains("#fake-error")) {
             return AiCallResult.failure(Outcome.FAILED, false, null, "AI_MODEL_ERROR", 0);
@@ -92,7 +96,7 @@ public class FakeAiAnalyzeClient implements AiAnalyzeClient {
                 "fake", "fake", "RULE", "fake", new AnalyzeResult.Usage(0, 0, 0), facts, List.of(), List.of(),
                 new AnalyzeResult.WorkCategoryDecision(null, "UNCONFIRMED"),
                 new AnalyzeResult.Safety(safety, safety ? List.of("FAKE") : List.of()), "ANSWER", next,
-                new AnalyzeResult.Reply("[가짜 응답] " + reply), null, List.of());
+                new AnalyzeResult.Reply("[가짜 응답] " + reply), null, List.of(), null);
         return AiCallResult.success(result,
                 jsonMapper.writeValueAsString(new Envelope(true, "OK", "요청 성공", result)), 0);
     }
