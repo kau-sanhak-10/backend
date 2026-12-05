@@ -22,7 +22,10 @@ public enum AdminErrorCode implements ErrorCode {
     PRIVACY_DELETE_NOT_ALLOWED(HttpStatus.UNPROCESSABLE_CONTENT, "PRIVACY_DELETE_NOT_ALLOWED",
             "지금은 지울 수 없는 문의가 있습니다"),
     // CloudWatch에서 접근 기록을 읽지 못함 - 0건으로 답하지 않음
-    ACCESS_LOG_QUERY_FAILED(HttpStatus.BAD_GATEWAY, "ACCESS_LOG_QUERY_FAILED", "접근 기록을 불러오지 못했습니다");
+    ACCESS_LOG_QUERY_FAILED(HttpStatus.BAD_GATEWAY, "ACCESS_LOG_QUERY_FAILED", "접근 기록을 불러오지 못했습니다"),
+
+    // AI 서버에서 규칙·이력을 읽지 못함 (O-11·O-13, BE-24) - "규칙 없음"·빈 목록으로 답하지 않음
+    RULES_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "RULES_UNAVAILABLE", "규칙 정보를 불러오지 못했습니다");
 
     private final HttpStatus status;
     private final String code;

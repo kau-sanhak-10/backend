@@ -53,6 +53,9 @@ app:
     # 같은 입력은 최초 포함 최대 2회, 시도당 30초, 전체 60초 (10/26 결정)
     attempt-timeout: 30s
     total-budget: 60s
+    # 운영 규칙 조회 (O-11·O-13) - 이력은 AI가 GitHub를 최대 10초 조회하므로 그보다 길게 (12/5 결정)
+    rules-current-timeout: 3s
+    rules-history-timeout: 12s
     # 답이 없는 고객 메시지를 다시 확인하는 간격 (서버 재시작·대기열 가득 참 대비)
     sweep-interval: PT1M
   photo:
