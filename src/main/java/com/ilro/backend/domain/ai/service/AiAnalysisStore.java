@@ -186,7 +186,7 @@ public class AiAnalysisStore {
         return State.DONE;
     }
 
-    // 실패·중단된 호출 기록 - 허위 판단값 없이 (모델명·할 일 비움, 명세 6.4)
+    // 실패·중단된 호출 기록 - 허위 판단값 없이 (할 일 비움, 명세 6.4). 모델명·버전은 AI 서버가 알려 준 것만 (AI-08)
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public State recordFailure(Snapshot snapshot, AiCallResult call) {
         Inquiry inquiry = inquiryRepository.findById(snapshot.inquiryId()).orElseThrow();
@@ -196,10 +196,18 @@ public class AiAnalysisStore {
             case SUPERSEDED -> AiDecisionStatus.STALE;
             default -> AiDecisionStatus.FAILED;
         };
+        // 새 입력에 밀려 버린 호출(STALE)은 실패가 아니라 처리 정보를 두지 않음
+        AiCallResult.Failure failure = status == AiDecisionStatus.STALE ? null : call.failure();
         decisionRepository.save(AiDecision.builder()
                 .inquiry(inquiry)
                 .message(messageRepository.getReferenceById(snapshot.lastCustomerMessageId()))
                 .stage(AiStage.DECIDE)
+                // AI 서버가 실패 응답에 알려 준 실패 단계·버전만 (AI-08) - 모르는 값은 비워 둠
+                .failedStage(failure == null ? null : stageOf(failure.failedStage()))
+                .modelName(failure == null ? null : cut(failure.modelName(), 100))
+                .promptVersion(failure == null ? null : cut(failure.promptVersion(), 20))
+                .ruleVersion(failure == null ? null : cut(failure.ruleVersion(), 50))
+                .manualVersion(failure == null ? null : cut(failure.manualVersion(), 100))
                 .inputSnapshot(snapshot.requestJson())
                 .outputRaw(call.rawBody())
                 .decidedBy(DecidedBy.EXTERNAL_API)
@@ -250,6 +258,7 @@ public class AiAnalysisStore {
                 .modelName(decidedBy == DecidedBy.RULE ? null : cut(result.modelName(), 100))
                 .promptVersion(cut(result.promptVersion(), 20))
                 .ruleVersion(cut(result.ruleVersion(), 50))
+                .manualVersion(cut(result.manualVersion(), 100))
                 .inputSnapshot(snapshot.requestJson())
                 .outputRaw(call.rawBody())
                 .intent(Arrays.stream(AiIntent.values())
@@ -457,6 +466,11 @@ public class AiAnalysisStore {
                         message.getContent() == null ? "" : message.getContent(),
                         KstTime.of(message.getCreatedAt())))
                 .toList();
+    }
+
+    // 모르는 단계 이름은 버림 - 실패 기록 자체는 남겨야 해서 예외를 내지 않음
+    private static AiStage stageOf(String name) {
+        return Arrays.stream(AiStage.values()).filter(stage -> stage.name().equals(name)).findFirst().orElse(null);
     }
 
     private static String cut(String value, int max) {

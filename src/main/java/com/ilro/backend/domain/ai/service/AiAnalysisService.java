@@ -4,6 +4,7 @@ import com.ilro.backend.domain.ai.service.AiAnalysisStore.Snapshot;
 import com.ilro.backend.domain.ai.service.AiAnalysisStore.State;
 import com.ilro.backend.infra.ai.AiAnalyzeClient;
 import com.ilro.backend.infra.ai.AiCallResult;
+import com.ilro.backend.infra.ai.AnalyzeResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -95,7 +96,13 @@ public class AiAnalysisService {
         }
         return AiResultValidator.violation(snapshot.request(), call.result())
                 .map(violation -> AiCallResult.failure(AiCallResult.Outcome.INVALID_OUTPUT, true, call.rawBody(),
-                        "RULE_VIOLATION " + violation, call.latencyMs()))
+                        "RULE_VIOLATION " + violation, call.latencyMs(), versionsOf(call.result())))
                 .orElse(call);
+    }
+
+    // 받은 결과가 규칙에 안 맞아 버릴 때 - 그 결과가 알려 준 버전은 실패 기록에 남김 (어느 단계인지는 모름)
+    private static AiCallResult.Failure versionsOf(AnalyzeResult result) {
+        return new AiCallResult.Failure(null, result.promptVersion(), result.ruleVersion(), result.manualVersion(),
+                "RULE".equals(result.decidedBy()) ? null : result.modelName());
     }
 }

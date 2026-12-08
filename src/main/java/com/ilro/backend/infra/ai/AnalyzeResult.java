@@ -8,12 +8,13 @@ import java.util.Optional;
 // 문의 분석 결과 (명세 6.3, 공통 응답의 result)
 // 값 목록이 있는 칸도 문자열로 받음 - 모르는 값은 읽기 실패가 아니라 AiResultValidator에서 규칙 위반(INVALID_OUTPUT)으로 거름
 // 사실(facts·conflicts) / 해석(interpretations) / 다음 행동(nextAction) / 입력 버전을 섞지 않음
+// manualVersion: 쓴 매뉴얼 묶음 전체의 버전 (AI-08) - 매뉴얼을 안 썼으면 null, 문서 근거는 interpretations 안에
 public record AnalyzeResult(String requestId, Long inquiryId, Long inputVersion, String ruleVersion,
                             String promptVersion, String decidedBy, String modelName, Usage usage,
                             List<Fact> facts, List<Conflict> conflicts,
                             List<Map<String, Object>> interpretations, WorkCategoryDecision workCategory,
                             Safety safety, String intent, NextAction nextAction, Reply reply,
-                            BigDecimal confidence, List<Long> analyzedPhotoIds) {
+                            BigDecimal confidence, List<Long> analyzedPhotoIds, String manualVersion) {
 
     public record Usage(Integer latencyMs, Integer inputTokens, Integer outputTokens) {
     }
