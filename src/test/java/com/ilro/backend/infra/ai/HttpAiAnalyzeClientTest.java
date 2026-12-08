@@ -114,6 +114,59 @@ class HttpAiAnalyzeClientTest {
     }
 
     @Test
+    @DisplayName("실패 응답의 failure - 실패 단계·버전을 읽고, 모르는 값은 비움 / 성공 결과의 manualVersion (AI-08)")
+    void failureMetadata() {
+        HttpAiAnalyzeClient client = client(baseUrl(0));
+
+        AiCallResult timeout = client.toResult(504, """
+                {"success":false,"code":"AI_MODEL_TIMEOUT","message":"AI 모델 호출 시간이 초과되었습니다","result":null,
+                 "failure":{"failedStage":"EXTRACT","promptVersion":"intake-ai05-v5","ruleVersion":"rules-ai05-v5",
+                            "manualVersion":null,"modelName":null}}""", 10);
+        assertThat(timeout.outcome()).isEqualTo(Outcome.TIMEOUT);
+        assertThat(timeout.retryable()).isTrue();
+        assertThat(timeout.failure())
+                .isEqualTo(new AiCallResult.Failure("EXTRACT", "intake-ai05-v5", "rules-ai05-v5", null, null));
+
+        // 입력 검증 400은 result에 필드 목록이 그대로 오고 failure가 같은 층에 붙음 - 단계는 모름(null)
+        AiCallResult invalid = client.toResult(400, """
+                {"success":false,"code":"INVALID_INPUT","message":"잘못된 요청입니다",
+                 "result":[{"field":"messages","reason":"필수 값입니다"}],
+                 "failure":{"failedStage":null,"promptVersion":"intake-ai05-v5","ruleVersion":null,
+                            "manualVersion":"manual@9f1c","modelName":"claude-haiku-4-5"}}""", 10);
+        assertThat(invalid.outcome()).isEqualTo(Outcome.FAILED);
+        assertThat(invalid.failure()).isEqualTo(
+                new AiCallResult.Failure(null, "intake-ai05-v5", null, "manual@9f1c", "claude-haiku-4-5"));
+
+        // 모르는 단계 이름, 문자열이 아니거나 빈 값은 버림 - 실패 자체는 그대로 읽음
+        AiCallResult odd = client.toResult(502, """
+                {"success":false,"code":"AI_MODEL_ERROR","message":"x","result":null,
+                 "failure":{"failedStage":"PLAN","promptVersion":3,"ruleVersion":" "}}""", 10);
+        assertThat(odd.outcome()).isEqualTo(Outcome.FAILED);
+        assertThat(odd.errorCode()).isEqualTo("AI_MODEL_ERROR");
+        assertThat(odd.failure()).isEqualTo(new AiCallResult.Failure(null, null, null, null, null));
+
+        // failure가 없거나(이전 AI 서버) 객체가 아니면 null
+        assertThat(client.toResult(502,
+                "{\"success\":false,\"code\":\"AI_MODEL_ERROR\",\"message\":\"x\",\"result\":null}", 10).failure())
+                .isNull();
+        assertThat(client.toResult(502,
+                "{\"success\":false,\"code\":\"AI_MODEL_ERROR\",\"message\":\"x\",\"result\":null,\"failure\":\"x\"}",
+                10).failure()).isNull();
+        assertThat(client.toResult(502, "<html>Bad Gateway</html>", 10).failure()).isNull();
+
+        // 성공 - 쓴 매뉴얼 묶음 버전, 안 썼거나 칸이 없으면 null
+        AiCallResult used = client.toResult(200,
+                "{\"success\":true,\"code\":\"OK\",\"message\":\"요청 성공\",\"result\":{\"requestId\":\"req-1\","
+                        + "\"manualVersion\":\"manual@9f1c\"}}", 10);
+        assertThat(used.isSuccess()).isTrue();
+        assertThat(used.failure()).isNull();
+        assertThat(used.result().manualVersion()).isEqualTo("manual@9f1c");
+        assertThat(client.toResult(200,
+                "{\"success\":true,\"code\":\"OK\",\"message\":\"요청 성공\",\"result\":{\"requestId\":\"req-1\"}}", 10)
+                .result().manualVersion()).isNull();
+    }
+
+    @Test
     @DisplayName("상태 확인 - GET /health가 200이면 true, 내부 키는 보내지 않음, 오류 응답·연결 실패는 false (O-07)")
     void health() throws Exception {
         AtomicReference<String> path = new AtomicReference<>();
