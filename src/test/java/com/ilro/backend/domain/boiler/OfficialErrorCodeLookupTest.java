@@ -24,6 +24,17 @@ class OfficialErrorCodeLookupTest {
     }
 
     @Test
+    @DisplayName("제조사 전체 접두어를 짧은 이름보다 먼저 제거함")
+    void modelKeyRemovesFullManufacturerBeforeShortAlias() {
+        assertThat(OfficialErrorCodeLookup.modelKey("귀뚜라미 보일러", "귀뚜라미 보일러 L20-22HFN"))
+                .isEqualTo("L2022HFN");
+        assertThat(OfficialErrorCodeLookup.modelKey("귀뚜라미 보일러", "귀뚜라미 L20-22HFN"))
+                .isEqualTo("L2022HFN");
+        assertThat(OfficialErrorCodeLookup.modelKey("귀뚜라미 보일러", "L20-22HFN"))
+                .isEqualTo("L2022HFN");
+    }
+
+    @Test
     @DisplayName("오류코드 - 대문자로, 띄어쓰기·하이픈·쌍점 무시, 숫자 세 자리만이면 E를 붙이고 두 자리 이하는 그대로")
     void errorCodeKey() {
         assertThat(OfficialErrorCodeLookup.errorCodeKey("E001")).isEqualTo("E001");

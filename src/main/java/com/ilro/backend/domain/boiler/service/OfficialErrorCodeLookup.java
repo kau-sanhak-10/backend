@@ -85,7 +85,10 @@ public class OfficialErrorCodeLookup {
         String key = IGNORED.matcher(model.toUpperCase(Locale.ROOT)).replaceAll("")
                 .replace("에코", "ECO")
                 .replace("가스" + BOILER, "");
-        String maker = manufacturerKey(manufacturer);
+        String maker = IGNORED.matcher(manufacturer.toUpperCase(Locale.ROOT)).replaceAll("");
+        if (!key.startsWith(maker)) {
+            maker = manufacturerKey(manufacturer);
+        }
         return !maker.isEmpty() && key.startsWith(maker) ? key.substring(maker.length()) : key;
     }
 
