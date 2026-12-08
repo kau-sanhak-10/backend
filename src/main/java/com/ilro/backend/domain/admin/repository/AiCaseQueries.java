@@ -8,7 +8,6 @@ import com.ilro.backend.domain.admin.dto.AiCaseReviewRequest;
 import com.ilro.backend.domain.admin.entity.AiCaseReviewStatus;
 import com.ilro.backend.domain.admin.dto.AiCaseType;
 import com.ilro.backend.domain.admin.entity.AiErrorCategory;
-import com.ilro.backend.domain.inquiry.entity.InquiryFieldKey;
 import com.ilro.backend.global.common.util.KstTime;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -24,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 // AI 오류 사례 조회·검토 저장 (O-10, 명세 4.8, BE-23)
 // 화면에 쓸 칸만 골라 읽음 - 대화·AI 입출력 원문(input_snapshot·output_raw)은 메모리에도 올리지 않음
@@ -37,20 +37,22 @@ public class AiCaseQueries {
     private static final String HANDOFF = "(d.status = 'SUCCESS' AND d.action = 'ESCALATE_TO_OWNER')";
 
     // AI가 확인됨으로 적은 값(f) 다음에 확인된 값(g)이 다르면 고쳐진 것
-    //   미확인으로 둔 행(값 충돌 등)은 건너뜀 - AI가 그 값이라고 한 적이 없거나, 아직 누가 고친 것이 아니라서
+    //   미확인 또는 동일한 값을 다시 확인한 행은 건너뛰고, 가장 먼저 다른 값으로 확인된 행을 고름.
     private static final String CORRECTION_ROWS = "FROM inquiry_field f JOIN LATERAL ("
-            + "SELECT n.field_value, n.source FROM inquiry_field n "
+            + "SELECT n.id, n.field_value, n.source FROM inquiry_field n "
             + "WHERE n.inquiry_id = f.inquiry_id AND n.field_key = f.field_key AND n.id > f.id "
-            + "AND n.status = 'CONFIRMED' ORDER BY n.id LIMIT 1) g ON true "
-            + "WHERE f.status = 'CONFIRMED' AND f.field_value IS NOT NULL "
-            + "AND g.field_value IS DISTINCT FROM f.field_value";
+            + "AND n.status = 'CONFIRMED' AND n.field_value IS NOT NULL "
+            + "AND n.field_value IS DISTINCT FROM f.field_value "
+            + "ORDER BY n.id LIMIT 1) g ON true "
+            + "WHERE f.status = 'CONFIRMED' AND f.field_value IS NOT NULL";
     private static final String CORRECTED = "EXISTS (SELECT 1 " + CORRECTION_ROWS + " AND f.ai_decision_id = d.id)";
 
     private static final String COLUMNS = "SELECT d.id, i.owner_id, d.inquiry_id, d.stage, d.failed_stage, d.status, "
             + "d.error_message, d.action, d.rule_reason, d.decided_by, d.model_name, d.prompt_version, "
             + "d.rule_version, d.manual_version, d.latency_ms, d.created_at, "
             + FAILURE + " AS is_failure, " + HANDOFF + " AS is_handoff, " + CORRECTED + " AS is_corrected, "
-            + "r.review_status, r.error_category, r.priority, r.memo, r.reviewed_by, r.reviewed_at ";
+            + "r.review_status, r.error_category, r.priority, r.memo, r.reviewed_by, r.reviewed_at, "
+            + "r.reviewed_correction_refs ";
     private static final String TABLES = "FROM ai_decision d JOIN inquiry i ON i.id = d.inquiry_id "
             + "LEFT JOIN ai_case_review r ON r.ai_decision_id = d.id ";
 
@@ -103,24 +105,38 @@ public class AiCaseQueries {
 
     // 검토 저장 - 판단 기록 1건에 1개, 다시 저장하면 그 행을 바꿈 (동시에 두 번 와도 한 행만 남음)
     // 이 테이블만 씀 - 문의·접수 항목·예약·알림은 건드리지 않음
-    public void save(long decisionId, AiCaseReviewRequest request, String memo, long adminId, Instant now) {
+    public void save(long decisionId, AiCaseReviewRequest request, String memo, Set<String> reviewedRefs,
+                     long adminId, Instant now) {
         jdbc.update("INSERT INTO ai_case_review (ai_decision_id, review_status, error_category, priority, memo, "
-                        + "reviewed_by, reviewed_at) VALUES (:decisionId, :status, :category, :priority, :memo, "
-                        + ":adminId, :now) ON CONFLICT (ai_decision_id) DO UPDATE SET "
+                        + "reviewed_by, reviewed_at, reviewed_correction_refs) VALUES "
+                        + "(:decisionId, :status, :category, :priority, :memo, :adminId, :now, :reviewedRefs) "
+                        + "ON CONFLICT (ai_decision_id) DO UPDATE SET "
                         + "review_status = EXCLUDED.review_status, error_category = EXCLUDED.error_category, "
                         + "priority = EXCLUDED.priority, memo = EXCLUDED.memo, reviewed_by = EXCLUDED.reviewed_by, "
-                        + "reviewed_at = EXCLUDED.reviewed_at",
+                        + "reviewed_at = EXCLUDED.reviewed_at, reviewed_correction_refs = EXCLUDED.reviewed_correction_refs",
                 new MapSqlParameterSource("decisionId", decisionId)
                         .addValue("status", request.reviewStatus().name())
                         .addValue("category", request.errorCategory() == null ? null : request.errorCategory().name())
                         .addValue("priority", request.priority() == null ? null : request.priority().name())
                         .addValue("memo", memo)
+                        .addValue("reviewedRefs", String.join(",", reviewedRefs))
                         .addValue("adminId", adminId)
                         .addValue("now", Timestamp.from(now)));
     }
 
+    // 목록에서 추출·자유 입력을 그대로 보내지 않는다. 저장된 공식 자료와 정확히 일치하는 값만 표시.
+    private static String catalogValue(String column) {
+        return "CASE f.field_key "
+                + "WHEN 'manufacturer' THEN (SELECT manufacturer FROM official_manual WHERE manufacturer = "
+                + column + " LIMIT 1) "
+                + "WHEN 'model' THEN (SELECT model_name FROM official_manual_model WHERE model_name = "
+                + column + " LIMIT 1) "
+                + "WHEN 'error_code' THEN (SELECT code FROM official_manual_error_code WHERE code = "
+                + column + " LIMIT 1) END";
+    }
+
     // 목록 한 줄 - 고쳐진 항목은 따로 읽어 붙임
-    private record Row(long decisionId, Item item) {
+    private record Row(long decisionId, Item item, Set<String> reviewedRefs) {
     }
 
     private List<Item> items(List<Row> rows) {
@@ -128,22 +144,23 @@ public class AiCaseQueries {
             return List.of();
         }
         Map<Long, List<Correction>> corrections = new HashMap<>();
-        Map<Long, Boolean> confirmed = new HashMap<>();
-        rows.forEach(row -> confirmed.put(row.decisionId(),
-                row.item().reviewStatus() == AiCaseReviewStatus.CONFIRMED_ERROR));
-        jdbc.query("SELECT f.ai_decision_id, f.field_key, f.field_value AS ai_value, "
-                        + "g.field_value AS corrected_value, g.source " + CORRECTION_ROWS
+        Map<Long, Set<String>> confirmed = new HashMap<>();
+        rows.forEach(row -> confirmed.put(row.decisionId(), row.reviewedRefs()));
+        jdbc.query("SELECT f.ai_decision_id, f.field_key, f.id AS ai_row_id, g.id AS corrected_row_id, "
+                        + catalogValue("f.field_value") + " AS ai_value, "
+                        + catalogValue("g.field_value") + " AS corrected_value, g.source " + CORRECTION_ROWS
                         + " AND f.ai_decision_id IN (:ids) ORDER BY f.id",
                 new MapSqlParameterSource("ids", rows.stream().map(Row::decisionId).toList()),
                 rs -> {
                     long decisionId = rs.getLong("ai_decision_id");
                     String fieldKey = rs.getString("field_key");
-                    // 증상은 고객이 쓴 문장 그대로라 값을 싣지 않음
-                    boolean freeText = InquiryFieldKey.SYMPTOM.getKey().equals(fieldKey);
-                    corrections.computeIfAbsent(decisionId, id -> new ArrayList<>()).add(new Correction(fieldKey,
-                            freeText ? null : rs.getString("ai_value"),
-                            freeText ? null : rs.getString("corrected_value"),
-                            rs.getString("source"), confirmed.get(decisionId)));
+                    String aiValue = rs.getString("ai_value");
+                    String correctedValue = rs.getString("corrected_value");
+                    String ref = aiValue == null || correctedValue == null ? null
+                            : rs.getLong("ai_row_id") + ":" + rs.getLong("corrected_row_id");
+                    corrections.computeIfAbsent(decisionId, id -> new ArrayList<>())
+                            .add(new Correction(fieldKey, aiValue, correctedValue, rs.getString("source"),
+                                    ref, ref != null && confirmed.get(decisionId).contains(ref)));
                 });
         return rows.stream().map(row -> {
             Item item = row.item();
@@ -171,6 +188,9 @@ public class AiCaseQueries {
                 enumOf(AiErrorCategory.class, rs.getString("error_category")),
                 enumOf(AiCasePriority.class, rs.getString("priority")),
                 rs.getString("memo"), rs.getLong("reviewed_by"), at(rs, "reviewed_at"));
+        String reviewedRefs = rs.getString("reviewed_correction_refs");
+        Set<String> confirmed = AiCaseReviewStatus.CONFIRMED_ERROR.name().equals(reviewStatus)
+                && reviewedRefs != null && !reviewedRefs.isEmpty() ? Set.of(reviewedRefs.split(",")) : Set.of();
         long decisionId = rs.getLong("id");
         return new Row(decisionId, new Item(decisionId, rs.getLong("owner_id"), rs.getLong("inquiry_id"),
                 List.copyOf(caseTypes), rs.getString("stage"), rs.getString("failed_stage"), rs.getString("status"),
@@ -179,7 +199,7 @@ public class AiCaseQueries {
                 rs.getString("rule_version"), rs.getString("manual_version"),
                 rs.getObject("latency_ms", Integer.class), at(rs, "created_at"), List.of(),
                 reviewStatus == null ? AiCaseReviewStatus.UNREVIEWED : AiCaseReviewStatus.valueOf(reviewStatus),
-                review));
+                review), confirmed);
     }
 
     private static <E extends Enum<E>> E enumOf(Class<E> type, String name) {

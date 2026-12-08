@@ -62,4 +62,8 @@ public class AiCaseReview extends BaseCreatedEntity {
 
     @Column(nullable = false)
     private Instant reviewedAt;
+
+    // 실제로 확인한 AI 행:수정 행 식별자만 쉼표로 구분해 저장.
+    @Column(nullable = false, columnDefinition = "text")
+    private String reviewedCorrectionRefs;
 }

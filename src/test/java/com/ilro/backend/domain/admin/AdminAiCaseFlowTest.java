@@ -140,7 +140,7 @@ class AdminAiCaseFlowTest {
     }
 
     @Test
-    @DisplayName("고쳐진 값 - AI가 적은 값이 바뀌면 사례, 검토 전에는 정답으로 표시하지 않음 (증상 원문은 싣지 않음)")
+    @DisplayName("고쳐진 값 - 동일 확인 뒤 실제 수정을 찾고, 자유 입력을 숨기고, 본 수정만 정답으로 확정")
     void correctedValuesAreNotAnswersUntilReviewed() throws Exception {
         long inquiryId = inquiry();
         long messageId = message(inquiryId);
@@ -148,45 +148,69 @@ class AdminAiCaseFlowTest {
         aiField(inquiryId, decisionId, messageId, "model", "L20-22HFN", "CONFIRMED");
         aiField(inquiryId, decisionId, messageId, "symptom", "온수가 안 나와요", "CONFIRMED");
         aiField(inquiryId, decisionId, messageId, "manufacturer", "귀뚜라미", "CONFIRMED");
-        // AI가 미확인으로 둔 값은 나중에 채워져도 고친 것이 아님
-        aiField(inquiryId, decisionId, messageId, "error_code", "E29?", "UNCONFIRMED");
+        aiField(inquiryId, decisionId, messageId, "error_code", "E002", "CONFIRMED");
+        aiField(inquiryId, decisionId, messageId, "controller_model", "합성 비공개 이전 입력", "CONFIRMED");
+        // AI가 미확인으로 둔 값은 나중에 채워져도 고친 것이 아님.
+        aiField(inquiryId, decisionId, messageId, "boiler_type", "미확인 종류", "UNCONFIRMED");
 
         list("?ownerId=" + ownerId).andExpect(jsonPath("$.result.content").value(empty()));
 
-        // 사장님이 실제 수정 API로 모델·증상·오류코드를 고침 (제조사는 그대로)
-        ownerSets(inquiryId, field("model", "E11-20H"), field("symptom", "난방이 안 돼요"),
-                field("error_code", "E297"));
+        // 같은 값의 재확인 다음에 입력된 첫 다른 확인 값을 찾아야 한다.
+        ownerSets(inquiryId, field("model", "L20-22HFN"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM inquiry_field WHERE inquiry_id = ? "
+                + "AND field_key = 'model' AND field_value = 'L20-22HFN'", Integer.class, inquiryId)).isEqualTo(2);
+        list("?ownerId=" + ownerId).andExpect(jsonPath("$.result.content").value(empty()));
+        ownerSets(inquiryId, field("model", "E11-20HFN"), field("symptom", "난방이 안 돼요"),
+                field("controller_model", "합성 비공개 수정 입력"), field("boiler_type", "가스보일러"));
 
         String body = list("?ownerId=" + ownerId + "&caseType=CORRECTED")
                 .andExpect(jsonPath("$.result.content[*].decisionId").value(contains((int) decisionId)))
                 .andExpect(jsonPath(item(decisionId, "caseTypes[*]")).value(contains("CORRECTED")))
                 .andExpect(jsonPath(item(decisionId, "corrections[*].fieldKey"))
-                        .value(containsInAnyOrder("model", "symptom")))
+                        .value(containsInAnyOrder("model", "symptom", "controller_model")))
                 .andExpect(jsonPath(correction(decisionId, "model", "aiValue")).value(contains("L20-22HFN")))
-                .andExpect(jsonPath(correction(decisionId, "model", "correctedValue")).value(contains("E11-20H")))
+                .andExpect(jsonPath(correction(decisionId, "model", "correctedValue")).value(contains("E11-20HFN")))
                 .andExpect(jsonPath(correction(decisionId, "model", "correctedBy")).value(contains("OWNER")))
                 .andExpect(jsonPath(correction(decisionId, "model", "confirmedAsAnswer")).value(contains(false)))
                 // 증상은 고객이 쓴 문장이라 고쳐졌다는 사실만
                 .andExpect(jsonPath(correction(decisionId, "symptom", "aiValue")).value(contains(nullValue())))
                 .andExpect(jsonPath(correction(decisionId, "symptom", "correctedValue")).value(contains(nullValue())))
                 .andExpect(jsonPath(correction(decisionId, "symptom", "confirmedAsAnswer")).value(contains(false)))
+                .andExpect(jsonPath(correction(decisionId, "controller_model", "aiValue")).value(contains(nullValue())))
+                .andExpect(jsonPath(correction(decisionId, "controller_model", "correctedValue")).value(contains(nullValue())))
+                .andExpect(jsonPath(correction(decisionId, "controller_model", "correctionRef")).value(contains(nullValue())))
                 .andReturn().getResponse().getContentAsString();
-        assertThat(body).doesNotContain("온수").doesNotContain("난방");
+        assertThat(body).doesNotContain("온수", "난방", "합성 비공개");
+        List<String> modelRefs = JsonPath.read(body, correction(decisionId, "model", "correctionRef"));
+        String modelRef = modelRefs.getFirst();
 
         // 더 봐야 함 - 아직 정답이 아님
         review(decisionId, "{\"reviewStatus\":\"NEEDS_REVIEW\"}")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(false, false)));
-        // AI 오류로 확정해야 고친 값을 정답으로 표시
+                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(false, false, false)));
+        // 예전 클라이언트에서 사례만 확정했다고 수정값 전체를 정답으로 볼 수 없음.
         review(decisionId, "{\"reviewStatus\":\"CONFIRMED_ERROR\",\"errorCategory\":\"EXTRACTION\"}")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(true, true)));
+                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(false, false, false)));
+
+        // 화면을 본 뒤 오류코드가 바뀌어도, 확인한 모델 식별자에만 이번 확정을 적용.
+        ownerSets(inquiryId, field("error_code", "E297"));
+        review(decisionId, "{\"reviewStatus\":\"CONFIRMED_ERROR\",\"errorCategory\":\"EXTRACTION\","
+                + "\"reviewedCorrectionRefs\":[\"" + modelRef + "\"]}").andExpect(status().isOk());
+        list("?ownerId=" + ownerId)
+                .andExpect(jsonPath(correction(decisionId, "model", "confirmedAsAnswer")).value(contains(true)))
+                .andExpect(jsonPath(correction(decisionId, "error_code", "correctedValue")).value(contains("E297")))
+                .andExpect(jsonPath(correction(decisionId, "error_code", "confirmedAsAnswer")).value(contains(false)))
+                .andExpect(jsonPath(correction(decisionId, "controller_model", "confirmedAsAnswer")).value(contains(false)));
+        review(decisionId, "{\"reviewStatus\":\"CONFIRMED_ERROR\",\"errorCategory\":\"EXTRACTION\","
+                + "\"reviewedCorrectionRefs\":[\"900000:900001\"]}").andExpect(status().isConflict());
         list("?ownerId=" + ownerId)
                 .andExpect(jsonPath(correction(decisionId, "model", "confirmedAsAnswer")).value(contains(true)));
+
         // 오류가 아니라고 판단하면(고친 값이 틀렸을 수 있음) 다시 정답이 아님
         review(decisionId, "{\"reviewStatus\":\"NOT_ERROR\"}")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(false, false)));
+                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(false, false, false, false)));
     }
 
     @Test
