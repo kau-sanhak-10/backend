@@ -44,14 +44,14 @@ class MigrationUpgradeTest {
     void migratesEmptyDatabase() {
         flyway(null).migrate();
 
-        assertThat(currentVersion()).isEqualTo("9");
+        assertThat(currentVersion()).isEqualTo("10");
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name <> "
                         + "'flyway_schema_history'", Integer.class, SCHEMA)).isEqualTo(27);
     }
 
     @Test
-    @DisplayName("V1 데이터가 있는 DB도 V9까지 올라가며 이전 데이터의 변환 규칙을 유지한다")
+    @DisplayName("V1 데이터가 있는 DB도 최신 버전으로 올라가며 이전 데이터의 변환 규칙을 유지한다")
     void migratesV1Data() {
         flyway("1").migrate();
         Instant now = Instant.now();
@@ -102,7 +102,7 @@ class MigrationUpgradeTest {
 
         flyway(null).migrate();
 
-        assertThat(currentVersion()).isEqualTo("9");
+        assertThat(currentVersion()).isEqualTo("10");
         // V9: 기존 AI 판단 기록은 실패 단계·매뉴얼 버전이 비어 있고, 검토는 아직 없음
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + S + "ai_decision WHERE failed_stage IS NOT NULL "
                 + "OR manual_version IS NOT NULL", Integer.class)).isZero();
