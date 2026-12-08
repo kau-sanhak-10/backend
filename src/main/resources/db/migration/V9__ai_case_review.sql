@@ -26,6 +26,8 @@ ALTER TABLE ai_decision
 --    error_category : 어느 단계의 오류인지 (O-10: 정보 추출·분류·매뉴얼 검색·요약·추가 질문·사람 전달)
 --    priority : 개선 우선순위
 --    memo : 고객 이름·전화번호·주소를 적지 않음 (화면 안내, 서버는 길이만 봄)
+--    reviewed_field_id : 저장할 때 그 문의에 있던 마지막 접수 항목 행 - 이 뒤에 고쳐진 값은 운영자가 본 적이 없어
+--                        다시 검토할 때까지 정답으로 표시하지 않음 (접수 항목이 없으면 NULL)
 --    판단 기록이 지워지면 검토도 같이 지움
 -- ---------------------------------------------------------------------
 CREATE TABLE ai_case_review (
@@ -37,6 +39,7 @@ CREATE TABLE ai_case_review (
     memo           VARCHAR(500),
     reviewed_by    BIGINT      NOT NULL, -- 마지막으로 저장한 운영자
     reviewed_at    TIMESTAMPTZ NOT NULL,
+    reviewed_field_id BIGINT,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_ai_case_review_decision FOREIGN KEY (ai_decision_id) REFERENCES ai_decision (id) ON DELETE CASCADE,
     CONSTRAINT fk_ai_case_review_admin FOREIGN KEY (reviewed_by) REFERENCES admin (id),

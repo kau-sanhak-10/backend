@@ -13,6 +13,7 @@ import com.ilro.backend.global.auth.AuthPrincipal;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
@@ -24,7 +25,7 @@ import java.util.List;
 // 검토는 품질 개선용 기록 - 저장해도 문의 상태·접수 항목·예약·알림·운영 규칙은 그대로
 //   (참고정보 미확인이나 '더 봐야 함' 표시가 사장님 확인 업무·알림을 만들지 않음)
 // 고객·사장님이 고친 값을 정답으로 단정하지 않음 - 운영자가 AI 오류로 확정한 사례만 정답으로 표시
-// 목록에는 ID·상태·코드·버전과 접수 항목 값(증상 제외)만 - 이름·전화번호·주소·대화 원문을 열지 않아 접근 기록은 남기지 않음
+// 목록에는 ID·상태·코드·버전과 접수 항목 값(증상·개인정보가 섞인 값은 가림)만 - 이름·전화번호·주소·대화 원문을 열지 않아 접근 기록은 남기지 않음
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -37,7 +38,8 @@ public class AiCaseReviewService {
     private final AdminAccess adminAccess;
     private final Clock clock;
 
-    @Transactional(readOnly = true)
+    // 개수·쪽·고쳐진 항목을 같은 시점에서 읽음 (사이에 값이 고쳐져도 개수와 목록이 어긋나지 않게)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public AiCaseListResponse list(AuthPrincipal principal, AiCaseType caseType, AiCaseReviewStatus reviewStatus,
                                    Long ownerId, Integer page, Integer size) {
         adminAccess.require(principal);

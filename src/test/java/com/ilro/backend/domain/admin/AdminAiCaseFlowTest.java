@@ -166,7 +166,9 @@ class AdminAiCaseFlowTest {
                 .andExpect(jsonPath(correction(decisionId, "model", "correctedValue")).value(contains("E11-20H")))
                 .andExpect(jsonPath(correction(decisionId, "model", "correctedBy")).value(contains("OWNER")))
                 .andExpect(jsonPath(correction(decisionId, "model", "confirmedAsAnswer")).value(contains(false)))
+                .andExpect(jsonPath(correction(decisionId, "model", "valueHidden")).value(contains(false)))
                 // 증상은 고객이 쓴 문장이라 고쳐졌다는 사실만
+                .andExpect(jsonPath(correction(decisionId, "symptom", "valueHidden")).value(contains(true)))
                 .andExpect(jsonPath(correction(decisionId, "symptom", "aiValue")).value(contains(nullValue())))
                 .andExpect(jsonPath(correction(decisionId, "symptom", "correctedValue")).value(contains(nullValue())))
                 .andExpect(jsonPath(correction(decisionId, "symptom", "confirmedAsAnswer")).value(contains(false)))
@@ -187,6 +189,89 @@ class AdminAiCaseFlowTest {
         review(decisionId, "{\"reviewStatus\":\"NOT_ERROR\"}")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(false, false)));
+    }
+
+    @Test
+    @DisplayName("고쳐진 값 - AI 값을 그대로 다시 확인한 행은 건너뛰고, 그 뒤에 바뀐 값을 찾음")
+    void findsChangeAfterRepeatedValue() throws Exception {
+        long inquiryId = inquiry();
+        long messageId = message(inquiryId);
+        long decisionId = decision(inquiryId, messageId, "SUCCESS", "ASK_MORE_INFO", null);
+        aiField(inquiryId, decisionId, messageId, "model", "L20-22HFN", "CONFIRMED");
+
+        // 사장님이 AI 값을 그대로 저장 (새 행이 생김) - 아직 고친 것이 아님
+        ownerSets(inquiryId, field("model", "L20-22HFN"));
+        list("?ownerId=" + ownerId + "&caseType=CORRECTED").andExpect(jsonPath("$.result.content").value(empty()));
+
+        // 그 뒤에 다른 값으로 바꿈 - AI 값이 고쳐진 것
+        ownerSets(inquiryId, field("model", "E11-20H"));
+        list("?ownerId=" + ownerId + "&caseType=CORRECTED")
+                .andExpect(jsonPath("$.result.content[*].decisionId").value(contains((int) decisionId)))
+                .andExpect(jsonPath(correction(decisionId, "model", "aiValue")).value(contains("L20-22HFN")))
+                .andExpect(jsonPath(correction(decisionId, "model", "correctedValue")).value(contains("E11-20H")))
+                .andExpect(jsonPath(correction(decisionId, "model", "correctedBy")).value(contains("OWNER")));
+    }
+
+    @Test
+    @DisplayName("정답 표시 - 확정한 검토 뒤에 새로 고쳐진 값은 다시 검토할 때까지 정답이 아님")
+    void laterCorrectionsNeedNewReview() throws Exception {
+        long inquiryId = inquiry();
+        long messageId = message(inquiryId);
+        long decisionId = decision(inquiryId, messageId, "SUCCESS", "ASK_MORE_INFO", null);
+        aiField(inquiryId, decisionId, messageId, "model", "L20-22HFN", "CONFIRMED");
+        aiField(inquiryId, decisionId, messageId, "error_code", "E2", "CONFIRMED");
+        ownerSets(inquiryId, field("model", "E11-20H"));
+
+        review(decisionId, "{\"reviewStatus\":\"CONFIRMED_ERROR\",\"errorCategory\":\"EXTRACTION\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(true)));
+
+        // 검토 뒤에 사장님이 오류코드도 고침 - 운영자가 본 적 없는 값
+        ownerSets(inquiryId, field("error_code", "E297"));
+        list("?ownerId=" + ownerId)
+                .andExpect(jsonPath(correction(decisionId, "model", "confirmedAsAnswer")).value(contains(true)))
+                .andExpect(jsonPath(correction(decisionId, "error_code", "correctedValue")).value(contains("E297")))
+                .andExpect(jsonPath(correction(decisionId, "error_code", "confirmedAsAnswer")).value(contains(false)));
+
+        // 다시 확정하면 그때까지 고친 값 모두 정답
+        review(decisionId, "{\"reviewStatus\":\"CONFIRMED_ERROR\",\"errorCategory\":\"EXTRACTION\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(true, true)));
+    }
+
+    @Test
+    @DisplayName("개인정보 가림 - 고객 이름·전화번호나 전화번호처럼 보이는 값이 들어간 항목은 값 없이 가렸다는 표시만")
+    void hidesValuesWithPersonalData() throws Exception {
+        long inquiryId = inquiry();
+        long customerId = jdbc.queryForObject("INSERT INTO customer (owner_id, name, phone) "
+                + "VALUES (?, '홍길동', '01098765432') RETURNING id", Long.class, ownerId);
+        jdbc.update("UPDATE inquiry SET customer_id = ? WHERE id = ?", customerId, inquiryId);
+        long messageId = message(inquiryId);
+        long decisionId = decision(inquiryId, messageId, "SUCCESS", "ASK_MORE_INFO", null);
+        // AI가 고객 이름을 모델 칸에 잘못 옮겨 적음
+        aiField(inquiryId, decisionId, messageId, "model", "홍 길동 보일러", "CONFIRMED");
+        // 사장님이 고친 값에 고객 번호가 들어감 / 전화번호처럼 보이는 값
+        aiField(inquiryId, decisionId, messageId, "controller_model", "CTR-5700", "CONFIRMED");
+        aiField(inquiryId, decisionId, messageId, "manufacturer", "귀뚜라미", "CONFIRMED");
+        aiField(inquiryId, decisionId, messageId, "error_code", "E2", "CONFIRMED");
+        ownerSets(inquiryId, field("model", "L20-22HFN"), field("controller_model", "010 9876 5432"),
+                field("manufacturer", "경동나비엔 02-555-1234"), field("error_code", "E297"));
+
+        String body = list("?ownerId=" + ownerId + "&caseType=CORRECTED")
+                .andExpect(jsonPath(item(decisionId, "corrections[*].fieldKey"))
+                        .value(containsInAnyOrder("model", "controller_model", "manufacturer", "error_code")))
+                .andExpect(jsonPath(correction(decisionId, "model", "valueHidden")).value(contains(true)))
+                .andExpect(jsonPath(correction(decisionId, "model", "aiValue")).value(contains(nullValue())))
+                .andExpect(jsonPath(correction(decisionId, "model", "correctedValue")).value(contains(nullValue())))
+                .andExpect(jsonPath(correction(decisionId, "controller_model", "valueHidden")).value(contains(true)))
+                .andExpect(jsonPath(correction(decisionId, "manufacturer", "valueHidden")).value(contains(true)))
+                // 개인정보가 없는 값은 그대로
+                .andExpect(jsonPath(correction(decisionId, "error_code", "valueHidden")).value(contains(false)))
+                .andExpect(jsonPath(correction(decisionId, "error_code", "aiValue")).value(contains("E2")))
+                .andExpect(jsonPath(correction(decisionId, "error_code", "correctedValue")).value(contains("E297")))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain("길동").doesNotContain("9876").doesNotContain("5432")
+                .doesNotContain("555").doesNotContain("CTR-5700");
     }
 
     @Test

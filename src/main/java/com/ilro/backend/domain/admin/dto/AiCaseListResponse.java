@@ -27,11 +27,13 @@ public record AiCaseListResponse(List<Item> content, int page, int size, long to
     }
 
     // 고쳐진 접수 항목 - correctedBy는 고친 값의 출처 (OWNER: 사장님, CUSTOMER: 고객 설명, PHOTO: 사진)
-    //   aiValue·correctedValue: 자유 입력인 증상(symptom)은 값을 싣지 않음 (null)
-    //   confirmedAsAnswer: 고친 값을 평가 정답으로 써도 되는지 - 운영자가 AI 오류로 확정(CONFIRMED_ERROR)한 사례만 true
+    //   aiValue·correctedValue: valueHidden이면 null - 자유 입력인 증상(symptom)은 늘,
+    //     다른 항목도 그 문의 고객의 이름·전화번호·주소나 전화번호처럼 보이는 숫자가 들어 있으면 가림
+    //   confirmedAsAnswer: 고친 값을 평가 정답으로 써도 되는지 - 운영자가 AI 오류로 확정(CONFIRMED_ERROR)한 사례에서
+    //     그 검토를 저장할 때 이미 있던 고친 값만 true (검토 뒤에 또 고쳐진 값은 다시 검토할 때까지 false)
     //     고객·사장님이 고친 값이 늘 맞는 것은 아니라서, 검토 전에는 false
-    public record Correction(String fieldKey, String aiValue, String correctedValue, String correctedBy,
-                             boolean confirmedAsAnswer) {
+    public record Correction(String fieldKey, String aiValue, String correctedValue, boolean valueHidden,
+                             String correctedBy, boolean confirmedAsAnswer) {
     }
 
     // 운영자가 저장한 검토 결과 - reviewedBy는 마지막으로 저장한 운영자 ID

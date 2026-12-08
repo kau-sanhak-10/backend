@@ -62,4 +62,7 @@ public class AiCaseReview extends BaseCreatedEntity {
 
     @Column(nullable = false)
     private Instant reviewedAt;
+
+    // 검토를 저장할 때 그 문의에 있던 마지막 접수 항목 행 - 이 뒤에 고쳐진 값은 정답으로 표시하지 않음 (행이 없으면 null)
+    private Long reviewedFieldId;
 }
