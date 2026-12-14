@@ -26,7 +26,7 @@ import java.util.Set;
 // 검토는 품질 개선용 기록 - 저장해도 문의 상태·접수 항목·예약·알림·운영 규칙은 그대로
 //   (참고정보 미확인이나 '더 봐야 함' 표시가 사장님 확인 업무·알림을 만들지 않음)
 // 고객·사장님이 고친 값을 정답으로 단정하지 않음 - 운영자가 실제 확인한 수정 항목만 정답으로 표시
-// 목록에는 ID·상태·코드·버전과 공식 자료에 등록된 접수 항목 값만 보냄
+// 목록에는 ID·상태·코드·버전과 검토 가능한 구조화 항목만 보냄
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -64,7 +64,7 @@ public class AiCaseReviewService {
         return new AiCaseListResponse(found.content(), pageNumber, pageSize, found.total(), totalPages, isLast);
     }
 
-    // 검토 결과 저장 - 보낸 값으로 검토 전체를 바꾸고, 저장된 사례를 다시 읽어 돌려줌
+    // 검토 결과 저장 - 확정 목록의 생략 여부는 저장 시 구분하고, 사례를 다시 읽어 돌려줌
     @Transactional
     public AiCaseListResponse.Item review(AuthPrincipal principal, long decisionId, AiCaseReviewRequest request) {
         Admin admin = adminAccess.require(principal);

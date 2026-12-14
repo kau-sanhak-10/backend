@@ -140,6 +140,37 @@ class AdminAiCaseFlowTest {
     }
 
     @Test
+    @DisplayName("틀린 AI 값도 비교하되, 수정은 공식 자료로 확인하고 연락처와 임의 입력은 숨긴다")
+    void comparesMisreadValuesAgainstVerifiedCorrections() throws Exception {
+        long inquiryId = inquiry();
+        long messageId = message(inquiryId);
+        long id = decision(inquiryId, messageId, "SUCCESS", "ASK_MORE_INFO", null);
+        aiField(inquiryId, id, messageId, "model", "E11-2OHFX", "CONFIRMED");
+        aiField(inquiryId, id, messageId, "error_code", "010-1234-5678", "CONFIRMED");
+        aiField(inquiryId, id, messageId, "boiler_type", "기름보일러", "CONFIRMED");
+        aiField(inquiryId, id, messageId, "controller_model", "NR-4OS", "CONFIRMED");
+        aiField(inquiryId, id, messageId, "manufacturer", "귀뚜라비", "CONFIRMED");
+        ownerSets(inquiryId, field("model", "e11 20hfn"), field("error_code", "E297"),
+                field("boiler_type", "가스 보일러"), field("controller_model", "nr-40s"),
+                field("manufacturer", "미등록수정값"));
+
+        String body = list("?ownerId=" + ownerId)
+                .andExpect(jsonPath(correction(id, "model", "aiValue")).value(contains("E11-2OHFX")))
+                .andExpect(jsonPath(correction(id, "model", "correctedValue")).value(contains("E11-20HFN")))
+                .andExpect(jsonPath(correction(id, "error_code", "correctionRef")).value(contains(nullValue())))
+                .andExpect(jsonPath(correction(id, "manufacturer", "correctionRef")).value(contains(nullValue())))
+                .andExpect(jsonPath(correction(id, "controller_model", "correctedValue")).value(contains("NR-40S")))
+                .andExpect(jsonPath(correction(id, "boiler_type", "correctedValue")).value(contains("가스보일러")))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain("010-1234-5678", "미등록수정값");
+        List<String> refs = JsonPath.read(body, correction(id, "model", "correctionRef"));
+        review(id, "{\"reviewStatus\":\"CONFIRMED_ERROR\",\"errorCategory\":\"EXTRACTION\","
+                + "\"reviewedCorrectionRefs\":[\"" + refs.getFirst() + "\"]}").andExpect(status().isOk());
+        list("?ownerId=" + ownerId)
+                .andExpect(jsonPath(correction(id, "model", "confirmedAsAnswer")).value(contains(true)));
+    }
+
+    @Test
     @DisplayName("고쳐진 값 - 동일 확인 뒤 실제 수정을 찾고, 자유 입력을 숨기고, 본 수정만 정답으로 확정")
     void correctedValuesAreNotAnswersUntilReviewed() throws Exception {
         long inquiryId = inquiry();
@@ -206,6 +237,16 @@ class AdminAiCaseFlowTest {
                 + "\"reviewedCorrectionRefs\":[\"900000:900001\"]}").andExpect(status().isConflict());
         list("?ownerId=" + ownerId)
                 .andExpect(jsonPath(correction(decisionId, "model", "confirmedAsAnswer")).value(contains(true)));
+
+        // 목록을 생략한 메모 수정은 기존 확정만 유지한다. 빈 배열은 명시적 해제다.
+        String confirmed = "{\"reviewStatus\":\"CONFIRMED_ERROR\",\"errorCategory\":\"EXTRACTION\",";
+        review(decisionId, confirmed + "\"memo\":\"재검토\"}").andExpect(status().isOk());
+        list("?ownerId=" + ownerId)
+                .andExpect(jsonPath(correction(decisionId, "model", "confirmedAsAnswer")).value(contains(true)))
+                .andExpect(jsonPath(correction(decisionId, "error_code", "confirmedAsAnswer")).value(contains(false)));
+        review(decisionId, confirmed + "\"reviewedCorrectionRefs\":[]}").andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.corrections[*].confirmedAsAnswer").value(contains(false, false, false, false)));
+        review(decisionId, confirmed + "\"reviewedCorrectionRefs\":[\"" + modelRef + "\"]}").andExpect(status().isOk());
 
         // 오류가 아니라고 판단하면(고친 값이 틀렸을 수 있음) 다시 정답이 아님
         review(decisionId, "{\"reviewStatus\":\"NOT_ERROR\"}")

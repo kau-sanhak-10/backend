@@ -39,7 +39,7 @@ public class AdminAiCaseController {
         return ApiResponse.onSuccess(aiCaseReviewService.list(principal, caseType, reviewStatus, ownerId, page, size));
     }
 
-    // 검토 결과 저장 - 보낸 값으로 검토 전체를 바꾸고, 저장된 사례를 돌려줌 (목록에서 다시 조회됨)
+    // 검토 결과 저장 - 오류 확정 목록은 생략 시 유지하고 빈 배열로 해제
     @PatchMapping("/{decisionId}")
     public ApiResponse<AiCaseListResponse.Item> review(AuthPrincipal principal, @PathVariable Long decisionId,
                                                        @Valid @RequestBody AiCaseReviewRequest request) {

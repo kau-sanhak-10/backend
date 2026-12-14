@@ -27,7 +27,7 @@ public record AiCaseListResponse(List<Item> content, int page, int size, long to
     }
 
     // 고쳐진 접수 항목 - correctedBy는 고친 값의 출처 (OWNER: 사장님, CUSTOMER: 고객 설명, PHOTO: 사진)
-    //   aiValue·correctedValue: 공식 자료에 등록된 값만 표시. 자유 입력값은 null.
+    //   aiValue·correctedValue: AI 오판독은 형식 검사 후 표시. 수정값은 공식 자료로 확인된 값만 표시.
     //   correctionRef: 두 값이 모두 표시된 경우에만 돌려주는 수정 행 식별자.
     //   confirmedAsAnswer: 운영자가 이 수정 항목을 실제로 검토해 확정했을 때만 true.
     public record Correction(String fieldKey, String aiValue, String correctedValue, String correctedBy,
