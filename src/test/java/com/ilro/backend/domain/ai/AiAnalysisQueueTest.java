@@ -134,8 +134,9 @@ class AiAnalysisQueueTest {
     private String waitForAiReply(long inquiryId) throws InterruptedException {
         Instant until = Instant.now().plusSeconds(10);
         while (Instant.now().isBefore(until)) {
+            // 첫인사(판단 기록 없음)가 아니라 AI 판단으로 저장한 답변
             Map<String, Object> reply = jdbc.queryForList("SELECT content FROM message WHERE inquiry_id = ? "
-                    + "AND sender = 'AI'", inquiryId).stream().findFirst().orElse(null);
+                    + "AND sender = 'AI' AND ai_decision_id IS NOT NULL", inquiryId).stream().findFirst().orElse(null);
             if (reply != null) {
                 return (String) reply.get("content");
             }

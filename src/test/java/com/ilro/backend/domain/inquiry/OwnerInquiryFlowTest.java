@@ -161,7 +161,8 @@ class OwnerInquiryFlowTest {
                 .andExpect(jsonPath("$.result.content[0].handlerMode").value("OWNER"))
                 .andExpect(jsonPath("$.result.content[0].handoff.requestType").value("DIRECT_CHAT"))
                 .andExpect(jsonPath("$.result.content[0].handoff.status").value("WAITING"))
-                .andExpect(jsonPath("$.result.content[0].lastMessage").value(nullValue()))
+                // 고객이 아직 아무 말도 안 했으면 덕구 첫인사가 마지막 메시지
+                .andExpect(jsonPath("$.result.content[0].lastMessage.sender").value("AI"))
                 .andExpect(jsonPath("$.result.content[1].inquiryId").value(ai.inquiryId()))
                 .andExpect(jsonPath("$.result.content[1].customerName").value("김고객"))
                 .andExpect(jsonPath("$.result.content[1].customerPhone").value("01022223333"))
@@ -291,8 +292,8 @@ class OwnerInquiryFlowTest {
 
         getAs(ownerToken, session.ownerPath("/messages"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.messages[*].sender", contains("CUSTOMER", "CUSTOMER")))
-                .andExpect(jsonPath("$.result.messages[1].photoIds[0]").value(photoId));
+                .andExpect(jsonPath("$.result.messages[*].sender", contains("AI", "CUSTOMER", "CUSTOMER")))
+                .andExpect(jsonPath("$.result.messages[2].photoIds[0]").value(photoId));
     }
 
     @Test
@@ -577,8 +578,8 @@ class OwnerInquiryFlowTest {
                 .andExpect(jsonPath("$.result[0].field").value("clientMsgId"));
 
         getAs(session.token(), session.path("/messages"))
-                .andExpect(jsonPath("$.result.messages[*].sender", contains("CUSTOMER", "CUSTOMER", "OWNER")))
-                .andExpect(jsonPath("$.result.messages[2].content").value("내일 오전에 갈게요"));
+                .andExpect(jsonPath("$.result.messages[*].sender", contains("AI", "CUSTOMER", "CUSTOMER", "OWNER")))
+                .andExpect(jsonPath("$.result.messages[3].content").value("내일 오전에 갈게요"));
         getAs(session.token(), session.path(""))
                 .andExpect(jsonPath("$.result.handlerMode").value("OWNER"))
                 .andExpect(jsonPath("$.result.nextAction").value(nullValue()));
