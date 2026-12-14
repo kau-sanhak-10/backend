@@ -13,11 +13,12 @@ import java.util.List;
 public record MessagesResponse(List<MessageItem> messages, boolean hasMore) {
 
     public record MessageItem(Long messageId, MessageSender sender, String content,
-                              MessageDeliveryStatus deliveryStatus, List<Long> photoIds, OffsetDateTime createdAt) {
+                              MessageDeliveryStatus deliveryStatus, List<Long> photoIds, OffsetDateTime createdAt,
+                              boolean ownerOnly) {
 
         public static MessageItem of(Message message, List<Long> photoIds) {
             return new MessageItem(message.getId(), message.getSender(), message.getContent(),
-                    message.getDeliveryStatus(), photoIds, KstTime.of(message.getCreatedAt()));
+                    message.getDeliveryStatus(), photoIds, KstTime.of(message.getCreatedAt()), message.isOwnerOnly());
         }
     }
 }

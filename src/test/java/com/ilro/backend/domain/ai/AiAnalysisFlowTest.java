@@ -141,7 +141,10 @@ class AiAnalysisFlowTest {
         assertThat(sent.business().activeWorkCategories()).containsExactly(WorkCategory.INSPECTION,
                 WorkCategory.REPAIR);
         assertThat(sent.business().autoBookingEnabled()).isFalse();
-        assertThat(sent.messages()).singleElement().satisfies(message -> {
+        // 첫인사도 대화의 일부로 함께 보냄
+        assertThat(sent.messages()).hasSize(2);
+        assertThat(sent.messages().getFirst().sender()).isEqualTo(MessageSender.AI);
+        assertThat(sent.messages().getLast()).satisfies(message -> {
             assertThat(message.messageId()).isEqualTo(messageId);
             assertThat(message.sender()).isEqualTo(MessageSender.CUSTOMER);
             assertThat(message.content()).isEqualTo("보일러 밑에서 물이 새요");
@@ -188,14 +191,14 @@ class AiAnalysisFlowTest {
                 .containsEntry("ai_input_seq", before.get("ai_input_seq"))
                 .containsEntry("work_type_id", workTypeId("REPAIR"));
         assertThat(jdbc.queryForMap("SELECT delivery_status, ai_decision_id FROM message WHERE inquiry_id = ? "
-                + "AND sender = 'AI'", session.inquiryId()))
+                + "AND sender = 'AI' AND ai_decision_id IS NOT NULL", session.inquiryId()))
                 .containsEntry("delivery_status", "SENT")
                 .containsEntry("ai_decision_id", decision.get("id"));
         getAs(session.token(), session.path("/messages"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.messages", hasSize(2)))
-                .andExpect(jsonPath("$.result.messages[1].sender").value("AI"))
-                .andExpect(jsonPath("$.result.messages[1].content").value("확인했어요."));
+                .andExpect(jsonPath("$.result.messages", hasSize(3)))
+                .andExpect(jsonPath("$.result.messages[2].sender").value("AI"))
+                .andExpect(jsonPath("$.result.messages[2].content").value("확인했어요."));
 
         // 이미 답한 메시지 - 다시 부르지 않음. 접수정보만 바뀌어도 새로 답하지 않음
         analysisService.analyze(session.inquiryId());
@@ -204,6 +207,30 @@ class AiAnalysisFlowTest {
                 .andExpect(status().isOk());
         analysisService.analyze(session.inquiryId());
         assertThat(ai.requests()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("접수 확인 사진은 새 분석을 만들지 않고 후속 대화에도 보내지 않는다")
+    void ownerOnlyPhotos() throws Exception {
+        Session session = startInquiry();
+        long photo = uploadedPhoto(session);
+        var before = inquiry(session);
+        String path = session.path("/messages/owner-photos");
+        String body = jsonMapper.writeValueAsString(Map.of("clientMsgId", UUID.randomUUID().toString(),
+                "photoIds", List.of(photo)));
+        postAs(session.token(), path, body).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.result.aiStatus").value("NONE"));
+        postAs(session.token(), path, body).andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.aiStatus").value("NONE"));
+        postAs(session.token(), session.path("/messages"), body).andExpect(status().isBadRequest());
+        assertThat(inquiry(session)).isEqualTo(before);
+        assertThat(store.prepare(session.inquiryId())).isEmpty();
+
+        long next = send(session, "난방이 안 돼요");
+        var request = store.prepare(session.inquiryId()).orElseThrow().request();
+        assertThat(request.photos()).isEmpty();
+        assertThat(request.messages().stream().filter(m -> m.sender().name().equals("CUSTOMER"))
+                .map(AnalyzeRequest.MessageItem::messageId).toList()).containsExactly(next);
     }
 
     @Test
@@ -348,8 +375,8 @@ class AiAnalysisFlowTest {
             assertThat(field.messageId()).isEqualTo(first);
         });
         assertThat(requests.get(2).messages()).extracting(AnalyzeRequest.MessageItem::sender)
-                .containsExactly(MessageSender.CUSTOMER, MessageSender.AI, MessageSender.CUSTOMER, MessageSender.AI,
-                        MessageSender.CUSTOMER);
+                .containsExactly(MessageSender.AI, MessageSender.CUSTOMER, MessageSender.AI, MessageSender.CUSTOMER,
+                        MessageSender.AI, MessageSender.CUSTOMER);
         assertThat(inquiry(session)).containsEntry("status", "SCHEDULING");
     }
 
@@ -488,7 +515,7 @@ class AiAnalysisFlowTest {
         assertThat(requests).hasSize(2);
         assertThat(requests.get(1).inputVersion()).isEqualTo(requests.get(0).inputVersion() + 1);
         assertThat(requests.get(1).requestId()).isNotEqualTo(requests.get(0).requestId());
-        assertThat(requests.get(1).messages()).hasSize(2);
+        assertThat(requests.get(1).messages()).hasSize(3);
         assertThat(decisionStatuses(session)).containsExactly("STALE", "SUCCESS");
         assertThat(jdbc.queryForList("SELECT field_value FROM inquiry_field WHERE inquiry_id = ?", String.class,
                 session.inquiryId())).containsExactly("누수·소음");
@@ -721,8 +748,8 @@ class AiAnalysisFlowTest {
     }
 
     @Test
-    @DisplayName("최신 입력의 분석 실패 시 이전 예약 안내는 숨기고 원문·사진과 실패 이유를 보존")
-    void ownerSeesCurrentAnalysisFailureInsteadOfPreviousDecision() throws Exception {
+    @DisplayName("사진 분석 실패는 이전 예약 안내를 닫고 사진·원문을 보존한 채 상담을 계속한다")
+    void failedChatPhotoDoesNotBlockNextTurn() throws Exception {
         Session session = startInquiry();
         long messageId = send(session, "온수가 나오지 않아요");
         ai.then(reply(answer("CHECK_SCHEDULE", "DONE").fact("symptom", "온수가 나오지 않아요", messageId)));
@@ -735,20 +762,36 @@ class AiAnalysisFlowTest {
         ai.then(failure(Outcome.FAILED, false, "AI_MODEL_ERROR"));
         analysisService.analyze(session.inquiryId());
 
+        analysisService.analyze(session.inquiryId());
+        assertThat(decisionStatuses(session)).containsExactly("SUCCESS", "FAILED", "SUCCESS");
+        assertThat(notifications(session)).isZero();
         String owner = accounts.ownerToken(ownerId);
         String path = "/api/v1/owner/inquiries/" + session.inquiryId();
+        getAs(owner, path).andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.status").value("COLLECTING"))
+                .andExpect(jsonPath("$.result.photos[0].photoId").value(photoId));
+        getAs(session.token(), session.path("")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.status").value("COLLECTING"))
+                .andExpect(jsonPath("$.result.nextAction").value("ASK_MORE_INFO"));
+        String conversation = getAs(owner, path + "/messages").andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(conversation).contains("온수가 나오지 않아요", "추가 사진을 보냅니다", "사진을 분석하지 못했어요");
+
+        send(session, "온수 수리 부탁해요");
+        ai.then(reply(answer("CHECK_SCHEDULE", "DONE")));
+        analysisService.analyze(session.inquiryId());
+        assertThat(ai.requests().getLast().processedPhotoIds()).containsExactly(photoId);
+        assertThat(ai.requests().getLast().askCounts()).isEmpty();
+        assertThat(inquiry(session)).containsEntry("status", "SCHEDULING");
+
+        send(session, "다시 확인할게요");
+        ai.then(failure(Outcome.FAILED, false, "AI_MODEL_ERROR"));
+        analysisService.analyze(session.inquiryId());
         getAs(owner, path).andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.status").value("OWNER_CHECK"))
                 .andExpect(jsonPath("$.result.aiSummary.nextAction").value(nullValue()))
                 .andExpect(jsonPath("$.result.aiSummary.nextActionReason")
-                        .value("이번 AI 분석을 완료하지 못했어요. 고객이 보낸 대화와 사진을 확인해 주세요."))
-                .andExpect(jsonPath("$.result.photos[0].photoId").value(photoId));
-        getAs(session.token(), session.path("")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.status").value("OWNER_CHECK"))
-                .andExpect(jsonPath("$.result.nextAction").value(nullValue()));
-        String conversation = getAs(owner, path + "/messages").andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        assertThat(conversation).contains("온수가 나오지 않아요", "추가 사진을 보냅니다");
+                        .value("이번 AI 분석을 완료하지 못했어요. 고객이 보낸 대화와 사진을 확인해 주세요."));
     }
 
     @Test
@@ -1222,8 +1265,10 @@ class AiAnalysisFlowTest {
                 session.inquiryId());
     }
 
+    // AI 판단으로 저장한 답변 수 - 상담 시작 때 저장하는 첫인사(판단 기록 없음)는 뺌
     private int aiMessages(Session session) {
-        return jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ? AND sender = 'AI'",
+        return jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ? AND sender = 'AI' "
+                + "AND ai_decision_id IS NOT NULL",
                 Integer.class, session.inquiryId());
     }
 

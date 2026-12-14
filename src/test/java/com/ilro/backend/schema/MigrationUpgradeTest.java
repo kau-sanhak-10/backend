@@ -44,7 +44,7 @@ class MigrationUpgradeTest {
     void migratesEmptyDatabase() {
         flyway(null).migrate();
 
-        assertThat(currentVersion()).isEqualTo("10");
+        assertThat(currentVersion()).isEqualTo("11");
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name <> "
                         + "'flyway_schema_history'", Integer.class, SCHEMA)).isEqualTo(27);
@@ -65,6 +65,8 @@ class MigrationUpgradeTest {
         long manualRepair = insertWorkType(manualOwner, "REPAIR", true);
 
         long liveInquiry = insertInquiry(autoOwner, "hash-live", "CURRENT_TIMESTAMP + interval '3 days'", "COLLECTING", false);
+        long existingMessage = insert("INSERT INTO " + S + "message (inquiry_id, sender, content) "
+                + "VALUES (" + liveInquiry + ", 'CUSTOMER', '난방 문의') RETURNING id");
         insertInquiry(autoOwner, "hash-expired", "CURRENT_TIMESTAMP - interval '1 hour'", "COLLECTING", false);
         insertInquiry(autoOwner, "hash-no-expiry", "NULL", "COLLECTING", false);
         insertInquiry(autoOwner, "hash-deleted", "CURRENT_TIMESTAMP + interval '1 day'", "COLLECTING", true);
@@ -102,11 +104,14 @@ class MigrationUpgradeTest {
 
         flyway(null).migrate();
 
-        assertThat(currentVersion()).isEqualTo("10");
-        // V9: 기존 AI 판단 기록은 실패 단계·매뉴얼 버전이 비어 있고, 검토는 아직 없음
+        assertThat(currentVersion()).isEqualTo("11");
+        // V10: 기존 AI 판단 기록은 실패 단계·매뉴얼 버전이 비어 있고, 검토는 아직 없음
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + S + "ai_decision WHERE failed_stage IS NOT NULL "
                 + "OR manual_version IS NOT NULL", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + S + "ai_case_review", Integer.class)).isZero();
+        // V8: 기존 상담 메시지는 이전과 같이 AI 분석 대상이다.
+        assertThat(jdbc.queryForObject("SELECT owner_only FROM " + S + "message WHERE id = ?",
+                Boolean.class, existingMessage)).isFalse();
         // V7: 기존 작업 메모는 그대로, 같은 예약에 두 번째 메모는 막음
         assertThat(jdbc.queryForObject("SELECT content FROM " + S + "work_note WHERE reservation_id = ?",
                 String.class, keyed)).isEqualTo("배기통 점검 필요");
