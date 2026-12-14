@@ -80,8 +80,13 @@ public class InquiryMessageService {
     // 메시지를 넣는 다른 곳(AI 답변·사장님 답변)도 같은 잠금을 잡아야 함:
     // 잠금 없이 동시에 넣으면 id 순서와 커밋 순서가 어긋나 afterId로 가져갈 때 메시지를 건너뛸 수 있음
     @Transactional
-    public SentMessage sendMessage(AuthPrincipal principal, Long inquiryId, SendMessageRequest request) {
+    public SentMessage sendMessage(AuthPrincipal principal, Long inquiryId, SendMessageRequest request,
+                                   boolean ownerOnly) {
         List<Long> photoIds = request.photoIds() == null ? List.of() : request.photoIds().stream().distinct().toList();
+        if (ownerOnly && (request.content() != null || photoIds.isEmpty())) {
+            throw new BusinessException(CommonErrorCode.INVALID_INPUT,
+                    List.of(new FieldErrorResponse("photoIds", "사장님께 전달할 사진만 보내 주세요")));
+        }
         if (request.content() == null && photoIds.isEmpty()) {
             throw new BusinessException(CommonErrorCode.INVALID_INPUT,
                     List.of(new FieldErrorResponse("content", "내용이나 사진 중 하나는 보내 주세요")));
@@ -92,11 +97,11 @@ public class InquiryMessageService {
         Optional<Message> sent = messageRepository.findByInquiryIdAndClientMsgId(inquiry.getId(),
                 request.clientMsgId());
         if (sent.isPresent()) {
-            if (sent.get().getSender() != MessageSender.CUSTOMER) {
+            if (sent.get().getSender() != MessageSender.CUSTOMER || sent.get().isOwnerOnly() != ownerOnly) {
                 throw new BusinessException(CommonErrorCode.INVALID_INPUT,
                         List.of(new FieldErrorResponse("clientMsgId", "이미 쓰인 메시지 ID예요. 새 ID로 보내 주세요")));
             }
-            return new SentMessage(SendMessageResponse.of(sent.get(), aiStatus(inquiry)), false);
+            return new SentMessage(SendMessageResponse.of(sent.get(), ownerOnly ? AiStatus.NONE : aiStatus(inquiry)), false);
         }
         inquiryAccess.checkWritable(inquiry);
         List<Photo> photos = attachablePhotos(inquiry, photoIds);
@@ -104,6 +109,7 @@ public class InquiryMessageService {
         Message message = Message.builder()
                 .inquiry(inquiry)
                 .sender(MessageSender.CUSTOMER)
+                .ownerOnly(ownerOnly)
                 .content(request.content())
                 .clientMsgId(request.clientMsgId())
                 .build();
@@ -111,8 +117,10 @@ public class InquiryMessageService {
         messageRepository.save(message);
         photos.forEach(photo -> photo.attachTo(message));
         // AI 분석 요청은 이 순번을 입력 버전으로 씀 - 커밋된 뒤에 시작 (AiAnalysisQueue)
-        inquiryRepository.incrementAiInputSeq(inquiry.getId());
-        AiStatus aiStatus = aiStatus(inquiry);
+        if (!ownerOnly) {
+            inquiryRepository.incrementAiInputSeq(inquiry.getId());
+        }
+        AiStatus aiStatus = ownerOnly ? AiStatus.NONE : aiStatus(inquiry);
         if (aiStatus == AiStatus.PROCESSING) {
             eventPublisher.publishEvent(new AiAnalysisRequested(inquiry.getId(),
                     request.content() == null || request.content().isBlank() ? 0 : message.getId()));

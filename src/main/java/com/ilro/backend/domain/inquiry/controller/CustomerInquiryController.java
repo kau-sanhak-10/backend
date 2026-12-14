@@ -54,7 +54,17 @@ public class CustomerInquiryController {
     @PostMapping("/messages")
     public ResponseEntity<ApiResponse<SendMessageResponse>> sendMessage(
             AuthPrincipal principal, @PathVariable Long inquiryId, @Valid @RequestBody SendMessageRequest request) {
-        SentMessage sent = messageService.sendMessage(principal, inquiryId, request);
+        return sentResponse(messageService.sendMessage(principal, inquiryId, request, false));
+    }
+
+    // 접수 확인에서 추가한 사진. 구버전 서버에서는 일반 상담 전송으로 처리되지 않도록 경로를 분리한다.
+    @PostMapping("/messages/owner-photos")
+    public ResponseEntity<ApiResponse<SendMessageResponse>> sendOwnerPhotos(
+            AuthPrincipal principal, @PathVariable Long inquiryId, @Valid @RequestBody SendMessageRequest request) {
+        return sentResponse(messageService.sendMessage(principal, inquiryId, request, true));
+    }
+
+    private ResponseEntity<ApiResponse<SendMessageResponse>> sentResponse(SentMessage sent) {
         return ResponseEntity.status(sent.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(ApiResponse.onSuccess(sent.response()));
     }

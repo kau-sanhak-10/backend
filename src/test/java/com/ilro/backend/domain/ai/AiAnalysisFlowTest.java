@@ -210,6 +210,30 @@ class AiAnalysisFlowTest {
     }
 
     @Test
+    @DisplayName("접수 확인 사진은 새 분석을 만들지 않고 후속 대화에도 보내지 않는다")
+    void ownerOnlyPhotos() throws Exception {
+        Session session = startInquiry();
+        long photo = uploadedPhoto(session);
+        var before = inquiry(session);
+        String path = session.path("/messages/owner-photos");
+        String body = jsonMapper.writeValueAsString(Map.of("clientMsgId", UUID.randomUUID().toString(),
+                "photoIds", List.of(photo)));
+        postAs(session.token(), path, body).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.result.aiStatus").value("NONE"));
+        postAs(session.token(), path, body).andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.aiStatus").value("NONE"));
+        postAs(session.token(), session.path("/messages"), body).andExpect(status().isBadRequest());
+        assertThat(inquiry(session)).isEqualTo(before);
+        assertThat(store.prepare(session.inquiryId())).isEmpty();
+
+        long next = send(session, "난방이 안 돼요");
+        var request = store.prepare(session.inquiryId()).orElseThrow().request();
+        assertThat(request.photos()).isEmpty();
+        assertThat(request.messages().stream().filter(m -> m.sender().name().equals("CUSTOMER"))
+                .map(AnalyzeRequest.MessageItem::messageId).toList()).containsExactly(next);
+    }
+
+    @Test
     @DisplayName("사진 - 이번 메시지에 붙은 업로드 완료 사진만 원본 임시 주소로 보내고, 요청 기록에는 주소를 남기지 않음")
     void photosInRequest() throws Exception {
         Session session = startInquiry();

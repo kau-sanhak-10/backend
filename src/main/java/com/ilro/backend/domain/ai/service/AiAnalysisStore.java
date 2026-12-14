@@ -116,7 +116,7 @@ public class AiAnalysisStore {
         }
         long inputVersion = inquiry.getAiInputSeq();
         Message lastCustomer = messageRepository
-                .findFirstByInquiryIdAndSenderOrderByIdDesc(inquiryId, MessageSender.CUSTOMER).orElse(null);
+                .findFirstByInquiryIdAndSenderAndOwnerOnlyFalseOrderByIdDesc(inquiryId, MessageSender.CUSTOMER).orElse(null);
         boolean answered = lastCustomer == null
                 || messageRepository.existsByInquiryIdAndSenderAndIdGreaterThan(inquiryId, MessageSender.OWNER,
                         lastCustomer.getId())
@@ -451,7 +451,7 @@ public class AiAnalysisStore {
 
     private List<AnalyzeRequest.MessageItem> messages(Long inquiryId) {
         List<Message> recent = new ArrayList<>(
-                messageRepository.findByInquiryIdOrderByIdDesc(inquiryId, Limit.of(MESSAGE_LIMIT)));
+                messageRepository.findByInquiryIdAndOwnerOnlyFalseOrderByIdDesc(inquiryId, Limit.of(MESSAGE_LIMIT)));
         return recent.reversed().stream()
                 .map(message -> new AnalyzeRequest.MessageItem(message.getId(), message.getSender(),
                         message.getContent() == null ? "" : message.getContent(),

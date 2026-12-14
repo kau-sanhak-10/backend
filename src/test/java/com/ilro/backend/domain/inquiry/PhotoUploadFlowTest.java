@@ -250,6 +250,23 @@ class PhotoUploadFlowTest {
     }
 
     @Test
+    @DisplayName("접수에서 추가하는 사진도 고객 동의와 문의 소유권을 확인하고 사장님 상세에 연결한다")
+    void ownerOnlyPhoto() throws Exception {
+        Session s = start(ALL_CONSENTS);
+        long photo = uploaded(s);
+        String path = "/api/v1/customer/inquiries/" + s.inquiryId() + "/messages/owner-photos";
+        mockMvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, s.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content("{\"clientMsgId\":\"bad\",\"content\":\"text\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, s.bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"clientMsgId\":\"extra\",\"photoIds\":[" + photo + "]}"))
+                .andExpect(status().isCreated());
+        ownerDetail(s).andExpect(jsonPath("$.result.photos[0].photoId").value(photo));
+        ownerView(ownerToken, s, photo).andExpect(status().isOk());
+    }
+
+    @Test
     @DisplayName("사장님 사진 보기 - 자기 업체 문의에서 고객이 보낸 사진만, 고객 토큰·다른 업체는 막음")
     void ownerViewUrl() throws Exception {
         Session s = start(ALL_CONSENTS);

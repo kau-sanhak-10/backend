@@ -19,9 +19,9 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
     List<Message> findByInquiryIdAndIdGreaterThanOrderByIdAsc(Long inquiryId, Long afterId, Limit limit);
 
     // AI 분석에 보낼 최근 대화
-    List<Message> findByInquiryIdOrderByIdDesc(Long inquiryId, Limit limit);
+    List<Message> findByInquiryIdAndOwnerOnlyFalseOrderByIdDesc(Long inquiryId, Limit limit);
 
-    Optional<Message> findFirstByInquiryIdAndSenderOrderByIdDesc(Long inquiryId, MessageSender sender);
+    Optional<Message> findFirstByInquiryIdAndSenderAndOwnerOnlyFalseOrderByIdDesc(Long inquiryId, MessageSender sender);
 
     // 고객 메시지 뒤에 사장님이 답했는지 - 사장님이 답한 메시지에는 AI가 다시 답하지 않음
     boolean existsByInquiryIdAndSenderAndIdGreaterThan(Long inquiryId, MessageSender sender, Long id);
