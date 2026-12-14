@@ -139,7 +139,7 @@ public class AiAnalysisStore {
         List<AnalyzeRequest.PhotoItem> photos = aiPhotoUrls.of(
                 messages.stream().map(AnalyzeRequest.MessageItem::messageId).toList());
         Set<String> completedPhotos = photos.isEmpty() ? Set.of()
-                : Set.copyOf(decisionRepository.findAnalyzedPhotoIds(inquiryId));
+                : Set.copyOf(decisionRepository.findProcessedPhotoIds(inquiryId));
         List<Long> processedPhotoIds = photos.stream().map(AnalyzeRequest.PhotoItem::photoId)
                 .filter(id -> completedPhotos.contains(id.toString())).toList();
         AnalyzeRequest request = new AnalyzeRequest(requestId, inquiryId, inquiry.getOwner().getId(), inputVersion,
@@ -173,17 +173,21 @@ public class AiAnalysisStore {
         applyConflicts(inquiry, decision, result);
         applyWorkCategory(inquiry, result.workCategory());
         // 고객 화면은 메시지 가져오기로 받으므로 저장되면 전달 완료
+        saveReply(inquiry, decision, result.reply().content());
+        moveStatus(inquiry, result, snapshot.inputVersion());
+        inquiryAccess.bumpVersion(inquiry, versionBefore);
+        return State.DONE;
+    }
+
+    private void saveReply(Inquiry inquiry, AiDecision decision, String content) {
         Message reply = Message.builder()
                 .inquiry(inquiry)
                 .sender(MessageSender.AI)
                 .aiDecision(decision)
-                .content(result.reply().content())
+                .content(content)
                 .build();
         reply.markSent();
         messageRepository.save(reply);
-        moveStatus(inquiry, result, snapshot.inputVersion());
-        inquiryAccess.bumpVersion(inquiry, versionBefore);
-        return State.DONE;
     }
 
     // 실패·중단된 호출 기록 - 허위 판단값 없이 (모델명·할 일 비움, 명세 6.4)
@@ -212,7 +216,7 @@ public class AiAnalysisStore {
         return stateOf(inquiry, snapshot);
     }
 
-    // 같은 입력의 호출 한도를 다 썼거나 다시 불러도 소용없는 실패 → 사장님 확인 + 알림 (명세 6.4)
+    // 최신 채팅 사진을 처리하지 못하면 실패 이력과 사진은 남기고, 새 텍스트로 계속 받는다.
     // 그사이 새 입력이 왔으면 그대로 두고 최신 입력으로 다시
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public State giveUp(Snapshot snapshot) {
@@ -222,7 +226,31 @@ public class AiAnalysisStore {
             return state;
         }
         int versionBefore = inquiry.getVersion();
-        needsOwnerCheck(inquiry, snapshot.inputVersion());
+        var request = snapshot.request();
+        List<Long> skipped = request.photos().stream()
+                .filter(photo -> photo.messageId().equals(snapshot.lastCustomerMessageId()))
+                .map(AnalyzeRequest.PhotoItem::photoId)
+                .filter(id -> !request.processedPhotoIds().contains(id)).toList();
+        if (skipped.isEmpty() || inquiry.isSafetyFlag()) {
+            needsOwnerCheck(inquiry, snapshot.inputVersion());
+        } else {
+            if (decisionRepository.existsByInquiryIdAndRequestIdAndStatus(inquiry.getId(),
+                    request.requestId(), AiDecisionStatus.SUCCESS)) {
+                return State.DONE;
+            }
+            // 성공한 것은 안내 규칙뿐이다. 사진 판독값·보완 횟수·예약 동의는 만들지 않는다.
+            AiDecision fallback = decisionRepository.save(AiDecision.builder()
+                    .inquiry(inquiry).message(messageRepository.getReferenceById(snapshot.lastCustomerMessageId()))
+                    .stage(AiStage.DECIDE).status(AiDecisionStatus.SUCCESS).decidedBy(DecidedBy.RULE)
+                    .action(AiAction.ASK_MORE_INFO).ruleReason(RuleReason.LOW_CONFIDENCE)
+                    .inputVersion(snapshot.inputVersion()).requestId(request.requestId())
+                    .inputSnapshot(snapshot.requestJson())
+                    .outputRaw(jsonMapper.writeValueAsString(Map.of("skippedPhotoIds", skipped)))
+                    .build());
+            saveReply(inquiry, fallback, "사진을 분석하지 못했어요. 사진 없이도 상담을 이어갈 수 있어요. "
+                    + "불편한 증상이나 표시창에 보이는 내용을 글로 알려주세요.");
+            inquiry.changeStatus(InquiryStatus.COLLECTING);
+        }
         inquiryAccess.bumpVersion(inquiry, versionBefore);
         return State.DONE;
     }
