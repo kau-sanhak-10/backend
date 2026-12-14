@@ -27,7 +27,9 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
     boolean existsByInquiryIdAndSenderAndIdGreaterThan(Long inquiryId, MessageSender sender, Long id);
 
     // 문의 목록에 보여 줄 문의별 마지막 메시지 (B-12)
+    // 상담 시작 때 저장하는 덕구 첫인사(판단 기록 없는 AI 메시지)는 뺌 - 문의마다 같은 인사가 미리보기로 보이지 않게
     @Query(value = "SELECT DISTINCT ON (m.inquiry_id) m.* FROM message m WHERE m.inquiry_id IN (:inquiryIds) "
+            + "AND NOT (m.sender = 'AI' AND m.ai_decision_id IS NULL) "
             + "ORDER BY m.inquiry_id, m.id DESC", nativeQuery = true)
     List<Message> findLatestByInquiryIdIn(@Param("inquiryIds") Collection<Long> inquiryIds);
 }

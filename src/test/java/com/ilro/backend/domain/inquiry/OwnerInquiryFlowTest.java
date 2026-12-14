@@ -161,8 +161,8 @@ class OwnerInquiryFlowTest {
                 .andExpect(jsonPath("$.result.content[0].handlerMode").value("OWNER"))
                 .andExpect(jsonPath("$.result.content[0].handoff.requestType").value("DIRECT_CHAT"))
                 .andExpect(jsonPath("$.result.content[0].handoff.status").value("WAITING"))
-                // 고객이 아직 아무 말도 안 했으면 덕구 첫인사가 마지막 메시지
-                .andExpect(jsonPath("$.result.content[0].lastMessage.sender").value("AI"))
+                // 고객이 아직 아무 말도 안 했으면 마지막 메시지 없음 - 덕구 첫인사는 미리보기에서 뺌
+                .andExpect(jsonPath("$.result.content[0].lastMessage").value(nullValue()))
                 .andExpect(jsonPath("$.result.content[1].inquiryId").value(ai.inquiryId()))
                 .andExpect(jsonPath("$.result.content[1].customerName").value("김고객"))
                 .andExpect(jsonPath("$.result.content[1].customerPhone").value("01022223333"))
