@@ -1,5 +1,6 @@
 package com.ilro.backend.domain.inquiry;
 
+import com.ilro.backend.domain.inquiry.service.IntakeService;
 import com.ilro.backend.support.TestAccounts;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
@@ -202,6 +203,16 @@ class IntakeFlowTest {
                 .andExpect(jsonPath("$.result.phoneVerified").value(false))
                 .andExpect(jsonPath("$.result.consents", contains("PRIVACY_REQUIRED", "PHOTO")))
                 .andExpect(jsonPath("$.result.reservation").value(nullValue()));
+
+        // 상담을 열자마자 덕구 첫인사가 보임 - AI 판단 기록 없이 저장, 분석 순번은 그대로
+        getAs(session.token(), session.path("/messages"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.messages", hasSize(1)))
+                .andExpect(jsonPath("$.result.messages[0].sender").value("AI"))
+                .andExpect(jsonPath("$.result.messages[0].content").value(IntakeService.GREETING));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ? AND sender = 'AI' "
+                + "AND ai_decision_id IS NULL", Integer.class, inquiryId)).isEqualTo(1);
+        assertThat(aiInputSeq(session)).isZero();
     }
 
     @Test
@@ -269,8 +280,7 @@ class IntakeFlowTest {
                 .andExpect(status().isNotFound());
         patchAs(mine.token(), other.path("/fields"), fields(0, "{\"fieldKey\":\"model\",\"value\":\"A\"}"))
                 .andExpect(status().isNotFound());
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ?", Integer.class,
-                other.inquiryId())).isZero();
+        assertThat(customerMessages(other.inquiryId())).isZero();
         assertThat(jdbc.queryForObject("SELECT customer_id IS NULL FROM inquiry WHERE id = ?", Boolean.class,
                 other.inquiryId())).isTrue();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM inquiry_field WHERE inquiry_id = ?", Integer.class,
@@ -307,16 +317,16 @@ class IntakeFlowTest {
         postAs(session.token(), session.path("/messages"), message("c-1", "다른 내용"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.messageId").value(messageId));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ?", Integer.class,
-                session.inquiryId())).isEqualTo(1);
+        assertThat(customerMessages(session.inquiryId())).isEqualTo(1);
         assertThat(aiInputSeq(session)).isEqualTo(1);
 
         getAs(session.token(), session.path("/messages"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.messages", hasSize(1)))
-                .andExpect(jsonPath("$.result.messages[0].sender").value("CUSTOMER"))
-                .andExpect(jsonPath("$.result.messages[0].content").value("화면에 03이 떠요"))
-                .andExpect(jsonPath("$.result.messages[0].photoIds", hasSize(0)))
+                .andExpect(jsonPath("$.result.messages", hasSize(2)))
+                .andExpect(jsonPath("$.result.messages[0].sender").value("AI"))
+                .andExpect(jsonPath("$.result.messages[1].sender").value("CUSTOMER"))
+                .andExpect(jsonPath("$.result.messages[1].content").value("화면에 03이 떠요"))
+                .andExpect(jsonPath("$.result.messages[1].photoIds", hasSize(0)))
                 .andExpect(jsonPath("$.result.hasMore").value(false));
         getAs(session.token(), session.path("/messages?afterId=" + messageId))
                 .andExpect(jsonPath("$.result.messages", hasSize(0)));
@@ -354,8 +364,7 @@ class IntakeFlowTest {
         } finally {
             executor.shutdownNow();
         }
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ?", Integer.class,
-                session.inquiryId())).isEqualTo(1);
+        assertThat(customerMessages(session.inquiryId())).isEqualTo(1);
         assertThat(aiInputSeq(session)).isEqualTo(1);
     }
 
@@ -377,8 +386,7 @@ class IntakeFlowTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"))
                 .andExpect(jsonPath("$.result.requiredConsents[0].type").value("PHOTO"));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ?", Integer.class,
-                session.inquiryId())).isZero();
+        assertThat(customerMessages(session.inquiryId())).isZero();
         assertThat(aiInputSeq(session)).isZero();
 
         // 필수 동의 기록이 없는 문의(다른 경로로 생긴 문의 등)에는 대화·방문정보를 저장하지 않음
@@ -413,8 +421,8 @@ class IntakeFlowTest {
         postAs(session.token(), session.path("/messages"), photoMessage("p-ok", photoId))
                 .andExpect(status().isCreated());
         getAs(session.token(), session.path("/messages"))
-                .andExpect(jsonPath("$.result.messages[0].content").value(nullValue()))
-                .andExpect(jsonPath("$.result.messages[0].photoIds", contains((int) photoId)));
+                .andExpect(jsonPath("$.result.messages[1].content").value(nullValue()))
+                .andExpect(jsonPath("$.result.messages[1].photoIds", contains((int) photoId)));
         // 이미 보낸 사진
         postAs(session.token(), session.path("/messages"), photoMessage("p-again", photoId))
                 .andExpect(status().isBadRequest());
@@ -729,8 +737,7 @@ class IntakeFlowTest {
                 holder.rollback();
             }
         }
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ?", Integer.class,
-                session.inquiryId())).isZero();
+        assertThat(customerMessages(session.inquiryId())).isZero();
     }
 
     private String intake(String suffix) {
@@ -756,6 +763,12 @@ class IntakeFlowTest {
 
     private int inquiryCount() {
         return jdbc.queryForObject("SELECT count(*) FROM inquiry WHERE owner_id = ?", Integer.class, ownerId);
+    }
+
+    // 고객이 보낸 메시지 수 - 상담 시작 때 저장하는 덕구 첫인사는 뺌
+    private int customerMessages(long inquiryId) {
+        return jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ? AND sender = 'CUSTOMER'",
+                Integer.class, inquiryId);
     }
 
     private long aiInputSeq(Session session) {

@@ -9,9 +9,12 @@ import com.ilro.backend.domain.inquiry.entity.Consent;
 import com.ilro.backend.domain.inquiry.entity.ConsentType;
 import com.ilro.backend.domain.inquiry.entity.Inquiry;
 import com.ilro.backend.domain.inquiry.entity.InquiryStatus;
+import com.ilro.backend.domain.inquiry.entity.Message;
+import com.ilro.backend.domain.inquiry.entity.MessageSender;
 import com.ilro.backend.domain.inquiry.exception.InquiryErrorCode;
 import com.ilro.backend.domain.inquiry.repository.ConsentRepository;
 import com.ilro.backend.domain.inquiry.repository.InquiryRepository;
+import com.ilro.backend.domain.inquiry.repository.MessageRepository;
 import com.ilro.backend.domain.inquiry.repository.PhotoRepository;
 import com.ilro.backend.domain.owner.entity.Owner;
 import com.ilro.backend.domain.owner.entity.OwnerWorkType;
@@ -44,6 +47,11 @@ import java.util.UUID;
 public class IntakeService {
 
     private static final Duration START_RETRY_WINDOW = Duration.ofMinutes(5);
+    // 상담을 열자마자 보이는 덕구 첫인사 - 문의를 만들 때 AI 메시지로 함께 저장
+    public static final String GREETING = """
+            안녕하세요! 보일러 접수를 도와드리는 덕구예요.
+            접수에 필요한 내용을 차례로 여쭤볼게요.
+            현재 어떤 불편이 있으신가요?""";
     private static final List<IntakeInfoResponse.ConsentItem> CONSENTS = List.of(
             new IntakeInfoResponse.ConsentItem(ConsentType.PRIVACY_REQUIRED, true),
             new IntakeInfoResponse.ConsentItem(ConsentType.PHOTO, false));
@@ -52,6 +60,7 @@ public class IntakeService {
     private final OwnerWorkTypeRepository workTypeRepository;
     private final InquiryRepository inquiryRepository;
     private final ConsentRepository consentRepository;
+    private final MessageRepository messageRepository;
     private final PhotoRepository photoRepository;
     private final AuthTokenService authTokenService;
     private final IntakeTerms terms;
@@ -103,7 +112,20 @@ public class IntakeService {
                     .termsVersion(terms.version())
                     .build());
         }
+        greet(inquiry);
         return respond(inquiry, true);
+    }
+
+    // 첫인사는 AI 판단 기록이 없는 AI 메시지 - 분석을 부르지 않고, 보완 질문 횟수(askCounts)에도 안 들어감
+    // 고객 화면은 메시지 가져오기로 받으므로 저장되면 전달 완료
+    private void greet(Inquiry inquiry) {
+        Message greeting = Message.builder()
+                .inquiry(inquiry)
+                .sender(MessageSender.AI)
+                .content(GREETING)
+                .build();
+        greeting.markSent();
+        messageRepository.save(greeting);
     }
 
     private static String startHash(String linkToken, String rawKey) {

@@ -141,7 +141,10 @@ class AiAnalysisFlowTest {
         assertThat(sent.business().activeWorkCategories()).containsExactly(WorkCategory.INSPECTION,
                 WorkCategory.REPAIR);
         assertThat(sent.business().autoBookingEnabled()).isFalse();
-        assertThat(sent.messages()).singleElement().satisfies(message -> {
+        // 첫인사도 대화의 일부로 함께 보냄
+        assertThat(sent.messages()).hasSize(2);
+        assertThat(sent.messages().getFirst().sender()).isEqualTo(MessageSender.AI);
+        assertThat(sent.messages().getLast()).satisfies(message -> {
             assertThat(message.messageId()).isEqualTo(messageId);
             assertThat(message.sender()).isEqualTo(MessageSender.CUSTOMER);
             assertThat(message.content()).isEqualTo("보일러 밑에서 물이 새요");
@@ -188,14 +191,14 @@ class AiAnalysisFlowTest {
                 .containsEntry("ai_input_seq", before.get("ai_input_seq"))
                 .containsEntry("work_type_id", workTypeId("REPAIR"));
         assertThat(jdbc.queryForMap("SELECT delivery_status, ai_decision_id FROM message WHERE inquiry_id = ? "
-                + "AND sender = 'AI'", session.inquiryId()))
+                + "AND sender = 'AI' AND ai_decision_id IS NOT NULL", session.inquiryId()))
                 .containsEntry("delivery_status", "SENT")
                 .containsEntry("ai_decision_id", decision.get("id"));
         getAs(session.token(), session.path("/messages"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.messages", hasSize(2)))
-                .andExpect(jsonPath("$.result.messages[1].sender").value("AI"))
-                .andExpect(jsonPath("$.result.messages[1].content").value("확인했어요."));
+                .andExpect(jsonPath("$.result.messages", hasSize(3)))
+                .andExpect(jsonPath("$.result.messages[2].sender").value("AI"))
+                .andExpect(jsonPath("$.result.messages[2].content").value("확인했어요."));
 
         // 이미 답한 메시지 - 다시 부르지 않음. 접수정보만 바뀌어도 새로 답하지 않음
         analysisService.analyze(session.inquiryId());
@@ -348,8 +351,8 @@ class AiAnalysisFlowTest {
             assertThat(field.messageId()).isEqualTo(first);
         });
         assertThat(requests.get(2).messages()).extracting(AnalyzeRequest.MessageItem::sender)
-                .containsExactly(MessageSender.CUSTOMER, MessageSender.AI, MessageSender.CUSTOMER, MessageSender.AI,
-                        MessageSender.CUSTOMER);
+                .containsExactly(MessageSender.AI, MessageSender.CUSTOMER, MessageSender.AI, MessageSender.CUSTOMER,
+                        MessageSender.AI, MessageSender.CUSTOMER);
         assertThat(inquiry(session)).containsEntry("status", "SCHEDULING");
     }
 
@@ -488,7 +491,7 @@ class AiAnalysisFlowTest {
         assertThat(requests).hasSize(2);
         assertThat(requests.get(1).inputVersion()).isEqualTo(requests.get(0).inputVersion() + 1);
         assertThat(requests.get(1).requestId()).isNotEqualTo(requests.get(0).requestId());
-        assertThat(requests.get(1).messages()).hasSize(2);
+        assertThat(requests.get(1).messages()).hasSize(3);
         assertThat(decisionStatuses(session)).containsExactly("STALE", "SUCCESS");
         assertThat(jdbc.queryForList("SELECT field_value FROM inquiry_field WHERE inquiry_id = ?", String.class,
                 session.inquiryId())).containsExactly("누수·소음");
@@ -1171,8 +1174,10 @@ class AiAnalysisFlowTest {
                 session.inquiryId());
     }
 
+    // AI 판단으로 저장한 답변 수 - 상담 시작 때 저장하는 첫인사(판단 기록 없음)는 뺌
     private int aiMessages(Session session) {
-        return jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ? AND sender = 'AI'",
+        return jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ? AND sender = 'AI' "
+                + "AND ai_decision_id IS NOT NULL",
                 Integer.class, session.inquiryId());
     }
 

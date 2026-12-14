@@ -121,7 +121,7 @@ class AdminPrivacyFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.deleted", hasSize(1)))
                 .andExpect(jsonPath("$.result.deleted[0].inquiryId").value(id))
-                .andExpect(jsonPath("$.result.deleted[0].messages").value(3))
+                .andExpect(jsonPath("$.result.deleted[0].messages").value(4))
                 .andExpect(jsonPath("$.result.deleted[0].photos").value(1))
                 .andExpect(jsonPath("$.result.deleted[0].fields").value(2))
                 .andExpect(jsonPath("$.result.deleted[0].customerDeleted").value(true))
@@ -131,7 +131,7 @@ class AdminPrivacyFlowTest {
         // 대화는 줄만 남고 내용이 없음, AI에 보낸 대화·응답 원문도 없음
         assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id = ? AND content IS NOT NULL",
                 Integer.class, id)).isZero();
-        assertThat(count("message", id)).isEqualTo(3);
+        assertThat(count("message", id)).isEqualTo(4);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ai_decision WHERE inquiry_id = ? "
                 + "AND (input_snapshot IS NOT NULL OR output_raw IS NOT NULL)", Integer.class, id)).isZero();
         // 사진은 파일도 기록도 없음
@@ -178,7 +178,7 @@ class AdminPrivacyFlowTest {
 
         delete(superAdmin, body("CUSTOMER_REQUEST", seeded.inquiryId()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.deleted[0].messages").value(3))
+                .andExpect(jsonPath("$.result.deleted[0].messages").value(4))
                 .andExpect(jsonPath("$.result.deleted[0].customerDeleted").value(false))
                 .andExpect(jsonPath("$.result.deleted[0].kept", contains("RESERVATION_RECORD", "CONSENT_RECORD")));
 
@@ -419,7 +419,7 @@ class AdminPrivacyFlowTest {
         PrivacyDeletionResponse first = fortyDaysLater.delete(admin, request);
         assertThat(first.failed()).isEmpty();
         assertThat(first.deleted()).singleElement().satisfies(deleted -> {
-            assertThat(deleted.messages()).isEqualTo(3);
+            assertThat(deleted.messages()).isEqualTo(4);
             assertThat(deleted.customerDeleted()).isTrue();
         });
         assertThat(inquiry(id)).containsEntry("deleted", true);
