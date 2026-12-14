@@ -1,5 +1,7 @@
 package com.ilro.backend.infra.ai;
 
+import com.ilro.backend.domain.ai.entity.AiStage;
+import com.ilro.backend.infra.ai.AiCallResult.Failure;
 import com.ilro.backend.infra.ai.AiCallResult.Outcome;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -147,6 +150,7 @@ public class HttpAiAnalyzeClient implements AiAnalyzeClient {
     }
 
     // 공통 응답 {success, code, message, result} - 실패는 AI 서버 오류 코드(명세 3.8)로 나눔
+    // 분석 실패 응답엔 같은 층에 failure(실패 단계·버전)가 붙어 옴 (AI-08)
     AiCallResult toResult(int status, String body, int latencyMs) {
         JsonNode root = readTree(body);
         String raw = root == null ? null : body;
@@ -163,17 +167,36 @@ public class HttpAiAnalyzeClient implements AiAnalyzeClient {
         }
         JsonNode code = root == null ? null : root.path("code");
         String errorCode = code != null && code.isString() ? code.asString() : "HTTP_" + status;
+        Failure failure = failureOf(root);
         return switch (errorCode) {
-            case "AI_MODEL_TIMEOUT" -> AiCallResult.failure(Outcome.TIMEOUT, true, raw, errorCode, latencyMs);
-            case "AI_OUTPUT_INVALID" -> AiCallResult.failure(Outcome.INVALID_OUTPUT, true, raw, errorCode, latencyMs);
+            case "AI_MODEL_TIMEOUT" -> AiCallResult.failure(Outcome.TIMEOUT, true, raw, errorCode, latencyMs, failure);
+            case "AI_OUTPUT_INVALID" ->
+                    AiCallResult.failure(Outcome.INVALID_OUTPUT, true, raw, errorCode, latencyMs, failure);
             // 모델 API 오류(AI_MODEL_ERROR)는 권한·크레딧·할당량 오류와 구분되지 않아 다시 부르지 않음
             // 규칙 파일·내부 키·요청 형식 오류도 다시 불러도 같음
             case "AI_MODEL_ERROR", "AI_RULES_UNAVAILABLE", "UNAUTHORIZED", "FORBIDDEN", "INVALID_INPUT" ->
-                    AiCallResult.failure(Outcome.FAILED, false, raw, errorCode, latencyMs);
+                    AiCallResult.failure(Outcome.FAILED, false, raw, errorCode, latencyMs, failure);
             // 코드 없는 게이트웨이 오류 등 - 5xx만 다시
             default -> AiCallResult.failure(status == 504 ? Outcome.TIMEOUT : Outcome.FAILED, status >= 500, raw,
-                    errorCode, latencyMs);
+                    errorCode, latencyMs, failure);
         };
+    }
+
+    // 실패 응답의 failure 칸 (AI-08) - 없거나 모양이 다르면 null, 모르는 단계 이름은 버림 (실패 기록 자체는 남김)
+    private static Failure failureOf(JsonNode root) {
+        JsonNode node = root == null ? null : root.path("failure");
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        String stage = text(node, "failedStage");
+        boolean known = stage != null && Arrays.stream(AiStage.values()).anyMatch(value -> value.name().equals(stage));
+        return new Failure(known ? stage : null, text(node, "promptVersion"), text(node, "ruleVersion"),
+                text(node, "manualVersion"), text(node, "modelName"));
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode value = node.path(field);
+        return value.isString() && !value.asString().isBlank() ? value.asString() : null;
     }
 
     private JsonNode readTree(String body) {

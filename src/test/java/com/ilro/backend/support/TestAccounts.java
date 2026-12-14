@@ -107,7 +107,8 @@ public class TestAccounts {
             // AI 답변 → AI 판단 → 고객 메시지 (서로 가리킴)
             jdbc.update("DELETE FROM message WHERE ai_decision_id IS NOT NULL AND inquiry_id IN " + inquiries,
                     ownerId);
-            jdbc.update("DELETE FROM ai_decision WHERE inquiry_id IN " + inquiries, ownerId);
+// 검토(ai_case_review)는 판단 기록이 지워질 때 같이 지워짐 (ON DELETE CASCADE)
+                        jdbc.update("DELETE FROM ai_decision WHERE inquiry_id IN " + inquiries, ownerId);
             jdbc.update("DELETE FROM message WHERE inquiry_id IN " + inquiries, ownerId);
             jdbc.update("DELETE FROM consent WHERE inquiry_id IN " + inquiries, ownerId);
             jdbc.update("DELETE FROM inquiry WHERE owner_id = ?", ownerId);
@@ -122,6 +123,8 @@ public class TestAccounts {
         }
         for (Long adminId : adminIds) {
             jdbc.update("DELETE FROM auth_token WHERE admin_id = ?", adminId);
+            // 다른 테스트의 판단 기록에 남긴 검토가 있으면 운영자를 지울 수 없어서
+            jdbc.update("DELETE FROM ai_case_review WHERE reviewed_by = ?", adminId);
             jdbc.update("DELETE FROM admin WHERE id = ?", adminId);
         }
         for (String phone : phones) {

@@ -112,6 +112,15 @@ public class AiDecision extends BaseCreatedEntity {
     @Column(length = 64)
     private String requestId;
 
+    // 실패한 단계 (AI-08) - 성공이면 null, 그래프 시작 전 실패나 확인 불가도 null. stage(DECIDE)의 뜻은 그대로
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    private AiStage failedStage;
+
+    // 매뉴얼 묶음 버전 (AI-08) - 성공이면 실제로 쓴 버전(안 썼으면 null), 실패면 확인된 설정 버전(모르면 null)
+    @Column(length = 100)
+    private String manualVersion;
+
     // 사장님 확인 단계에는 그 단계로 넘긴 현재 판단만 안내한다. 과거 분석은 이력으로 보존한다.
     public boolean hasCurrentNextAction(Inquiry current) {
         return current.getStatus() != InquiryStatus.OWNER_CHECK
@@ -124,7 +133,8 @@ public class AiDecision extends BaseCreatedEntity {
                        String inputSnapshot, String outputRaw, AiIntent intent, BigDecimal confidence,
                        AiAction action, RuleReason ruleReason, DecidedBy decidedBy, Integer latencyMs,
                        Integer inputTokens, Integer outputTokens, AiDecisionStatus status, String errorMessage,
-                       String ruleVersion, Long inputVersion, String requestId) {
+                       String ruleVersion, Long inputVersion, String requestId, AiStage failedStage,
+                       String manualVersion) {
         this.inquiry = inquiry;
         this.message = message;
         this.stage = stage;
@@ -145,5 +155,7 @@ public class AiDecision extends BaseCreatedEntity {
         this.ruleVersion = ruleVersion;
         this.inputVersion = inputVersion;
         this.requestId = requestId;
+        this.failedStage = failedStage;
+        this.manualVersion = manualVersion;
     }
 }
