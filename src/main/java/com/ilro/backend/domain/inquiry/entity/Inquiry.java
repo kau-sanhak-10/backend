@@ -24,6 +24,7 @@ import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Objects;
 
 // 고객 문의(상담) 1건
 @Getter
@@ -122,9 +123,109 @@ public class Inquiry extends BaseTimeEntity {
     // 고객 전화번호 인증 시각, null이면 예약 확정 불가
     private Instant phoneVerifiedAt;
 
+    // 방문정보를 마지막으로 정한 쪽 (V3) - OWNER면 고객이 다른 값으로 바꾸지 못함, 기록 없으면 null
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    private VisitInfoSource visitInfoSource;
+
+    @Column(length = 64, updatable = false)
+    private String startRequestHash;
+
     @Builder
-    private Inquiry(Owner owner, Customer customer) {
+    private Inquiry(Owner owner, Customer customer, String startRequestHash) {
         this.owner = owner;
         this.customer = customer;
+        this.startRequestHash = startRequestHash;
+    }
+
+    public boolean isDeleted() {
+        return deletedAt != null;
+    }
+
+    // AI가 답하는 상담 - AI 응대 중이고 정보 수집·시간 선택 단계일 때만
+    // 사장님 확인·예약·서비스 불가·종료 단계는 사장님이 이어감
+    public boolean isAiAnswering() {
+        return handlerMode == HandlerMode.AI
+                && (status == InquiryStatus.COLLECTING || status == InquiryStatus.SCHEDULING);
+    }
+
+    // AI 판단·사장님 확인 전환에 따른 진행 단계 (명세 2.1·6.4)
+    public void changeStatus(InquiryStatus status) {
+        this.status = status;
+    }
+
+    // 사장님 확인으로 넘길 수 있는 단계 - AI가 답하던 단계·서비스 불가 단계. 예약된 문의는 예약 단계 그대로
+    public boolean canMoveToOwnerCheck() {
+        return status == InquiryStatus.COLLECTING || status == InquiryStatus.SCHEDULING
+                || status == InquiryStatus.UNSERVICEABLE;
+    }
+
+    public void moveToOwnerCheck() {
+        if (canMoveToOwnerCheck()) {
+            this.status = InquiryStatus.OWNER_CHECK;
+        }
+    }
+
+    // 안전 신호 - 자동 예약·AI 재개 차단 (C09·B16)
+    public void flagSafety() {
+        this.safetyFlag = true;
+    }
+
+    // 사장님 직접 응대 (B-15) - AI 답변·자동 예약을 멈춤, 진행 단계는 그대로
+    public void takeOver() {
+        this.handlerMode = HandlerMode.OWNER;
+    }
+
+    // AI 응대 재개 (B-16) - 사장님 확인·서비스 불가 단계였으면 정보 수집부터 다시
+    // 예약된 문의는 예약 단계 그대로 (AI는 정보 수집·시간 선택 단계에서만 답함)
+    public void resumeAi() {
+        this.handlerMode = HandlerMode.AI;
+        if (status == InquiryStatus.OWNER_CHECK || status == InquiryStatus.UNSERVICEABLE) {
+            this.status = InquiryStatus.COLLECTING;
+        }
+    }
+
+    // 고객 방문정보 (C-06) - 연락처를 다른 번호로 바꾸면 그 번호로 다시 인증해야 예약 확정 가능 (명세 1.5)
+    public void updateVisitInfo(Customer customer, String address, String addressDetail, BigDecimal lat,
+                                BigDecimal lng, String accessNote, VisitInfoSource source) {
+        if (this.customer == null || !this.customer.getPhone().equals(customer.getPhone())) {
+            this.phoneVerifiedAt = null;
+        }
+        this.customer = customer;
+        this.address = address;
+        this.addressDetail = addressDetail;
+        this.lat = lat;
+        this.lng = lng;
+        this.accessNote = accessNote;
+        this.visitInfoSource = source;
+    }
+
+    // 예약 전 번호 확인 성공 (BE-18) - 방문정보 번호를 바꾸면 updateVisitInfo가 지움
+    public void markPhoneVerified(Instant verifiedAt) {
+        this.phoneVerifiedAt = verifiedAt;
+    }
+
+    public void changeWorkType(OwnerWorkType workType) {
+        this.workType = workType;
+    }
+
+    // 접수 항목 현재값을 문의 칸에도 반영 (현재값 조회·AI 입력용, 출처·이력은 InquiryField)
+    // 오류코드가 바뀌면 이전 오류코드 표 연결은 맞지 않으므로 끊음
+    public void applyField(InquiryFieldKey key, String value) {
+        switch (key) {
+            case MANUFACTURER -> this.manufacturer = value;
+            case MODEL -> this.model = value;
+            case CONTROLLER_MODEL -> {
+                // 조절기 모델은 inquiry_field에만 보존한다. 본체 모델·매뉴얼 조회 키와는 별개다.
+            }
+            case BOILER_TYPE -> this.boilerType = value;
+            case SYMPTOM -> this.symptom = value;
+            case ERROR_CODE -> {
+                if (!Objects.equals(this.errorCode, value)) {
+                    this.boilerErrorCode = null;
+                }
+                this.errorCode = value;
+            }
+        }
     }
 }

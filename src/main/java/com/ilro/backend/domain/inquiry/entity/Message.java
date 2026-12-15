@@ -53,12 +53,23 @@ public class Message extends BaseCreatedEntity {
     @Column(length = 64)
     private String clientMsgId;
 
+    // 접수 확인 화면에서 첨부한 사진은 이후 대화에서도 AI 입력에서 제외한다.
+    @Column(nullable = false)
+    private boolean ownerOnly;
+
     @Builder
-    private Message(Inquiry inquiry, MessageSender sender, AiDecision aiDecision, String content, String clientMsgId) {
+    private Message(Inquiry inquiry, MessageSender sender, AiDecision aiDecision, String content, String clientMsgId,
+                    boolean ownerOnly) {
         this.inquiry = inquiry;
         this.sender = sender;
         this.aiDecision = aiDecision;
         this.content = content;
         this.clientMsgId = clientMsgId;
+        this.ownerOnly = ownerOnly;
+    }
+
+    // 서버에 저장되면 전달 완료 - 고객 메시지, 그리고 고객 화면이 가져가기로 받는 AI 답변
+    public void markSent() {
+        this.deliveryStatus = MessageDeliveryStatus.SENT;
     }
 }

@@ -3,5 +3,16 @@
 
 # 개발 서버(AWS) 설정 — DB(RDS) 등은 배포 세팅 때 추가
 logging:
+  structured:
+    format:
+      # 로그 한 줄을 JSON 하나로 - CloudWatch에서 requestId·actor로 검색, 오류 스택도 한 덩어리로
+      console: logstash
   level:
     com.ilro: debug
+
+app:
+  intake:
+    base-url: ${INTAKE_LINK_BASE_URL}
+  access-log:
+    # 앱 로그가 쌓이는 CloudWatch 로그 그룹 (deploy.sh의 awslogs-group과 같은 이름)
+    log-group: /ilro/dev/app

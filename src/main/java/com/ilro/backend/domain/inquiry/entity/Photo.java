@@ -62,4 +62,24 @@ public class Photo extends BaseCreatedEntity {
         this.mimeType = mimeType;
         this.sizeBytes = sizeBytes;
     }
+
+    // 업로드가 끝났고 아직 어느 메시지에도 붙지 않은 사진
+    public boolean isAttachable() {
+        return uploadStatus == PhotoUploadStatus.DONE && message == null;
+    }
+
+    // 사진을 보낸 메시지에 연결 - 같은 문의의 메시지만 (DB 복합 FK)
+    public void attachTo(Message message) {
+        this.message = message;
+    }
+
+    // S3에 신고한 크기·형식 그대로 올라옴 - 이제 메시지에 붙일 수 있음
+    public void markDone() {
+        this.uploadStatus = PhotoUploadStatus.DONE;
+    }
+
+    // 올라온 파일이 신고와 다름 - 이 사진은 버리고 업로드를 처음부터 다시
+    public void markFailed() {
+        this.uploadStatus = PhotoUploadStatus.FAILED;
+    }
 }
