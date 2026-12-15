@@ -22,6 +22,8 @@ public enum InquiryErrorCode implements ErrorCode {
     // 없거나 접근 범위 밖의 문의 - 다른 업체 문의도 있다는 사실을 숨기고 404
     INQUIRY_NOT_FOUND(HttpStatus.NOT_FOUND, "INQUIRY_NOT_FOUND", "문의를 찾을 수 없습니다"),
     INQUIRY_CLOSED(HttpStatus.CONFLICT, "INQUIRY_CLOSED", "종료된 상담이에요"),
+    // 예약까지 마친 상담 - 고객은 대화를 더 이어 가지 않고 사장님께 직접 연락 (사장님만 보는 사진 추가는 됨)
+    INQUIRY_BOOKED(HttpStatus.CONFLICT, "INQUIRY_BOOKED", "이미 접수된 상담 내역입니다. 자세한 내용 혹은 변동 있을 시에는 사장님께 연락해주길 바랍니다."),
     // result: currentVersion
     INQUIRY_VERSION_CONFLICT(HttpStatus.CONFLICT, "INQUIRY_VERSION_CONFLICT", "다른 곳에서 접수 정보가 먼저 바뀌었어요. 최신 내용을 확인해 주세요"),
     // 사장님이 고친 방문정보를 고객이 다른 값으로 저장 - 바꿀 내용은 대화로 (B-14 사장님 수정 보호)
