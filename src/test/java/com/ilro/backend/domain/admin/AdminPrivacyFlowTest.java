@@ -334,15 +334,12 @@ class AdminPrivacyFlowTest {
     }
 
     @Test
-    @DisplayName("접근 기록 - 사장님이 본 문의가 기록으로 남고(고객 본인 조회는 제외) SUPER 운영자가 대상별로 조회, 조회한 사실도 기록")
+    @DisplayName("접근 기록 - 사장님이 본 문의가 기록으로 남고 SUPER 운영자가 대상별로 조회, 조회한 사실도 기록")
     void accessLogs() throws Exception {
         Seeded seeded = closedInquiry();
         long id = seeded.inquiryId();
         getAs(ownerToken, "/api/v1/owner/inquiries/" + id).andExpect(status().isOk());
         getAs(ownerToken, "/api/v1/owner/inquiries/" + id).andExpect(status().isOk());
-        // 고객이 문의 토큰으로 자기 문의를 보는 것은 기록하지 않음 (상담 화면이 몇 초마다 부름, #89)
-        getAs(seeded.token(), "/api/v1/customer/inquiries/" + id).andExpect(status().isOk());
-        getAs(seeded.token(), "/api/v1/customer/inquiries/" + id).andExpect(status().isOk());
 
         String body = getAs(superAdmin, ACCESS_LOGS + "?targetType=INQUIRY&targetId=" + id + "&from=" + today()
                 + "&to=" + today())
@@ -383,6 +380,27 @@ class AdminPrivacyFlowTest {
                 .andExpect(jsonPath("$.result.content[0].targetId").value(id));
         getAs(superAdmin, ACCESS_LOGS + "?targetType=access_log.reservation&targetId=" + id)
                 .andExpect(jsonPath("$.result.content", hasSize(1)));
+    }
+
+    @Test
+    @DisplayName("접근 기록 - 고객이 문의 토큰으로 자기 문의를 본 것은 남기지 않고, 번호 인증 토큰으로 문의를 찾은 것은 남김 (#89)")
+    void customerAccessLogs() throws Exception {
+        Seeded seeded = closedInquiry();
+        long id = seeded.inquiryId();
+        // 상담 화면이 응대자 변경을 보려고 몇 초마다 부르는 조회 - 기록하지 않음
+        getAs(seeded.token(), "/api/v1/customer/inquiries/" + id).andExpect(status().isOk());
+        getAs(seeded.token(), "/api/v1/customer/inquiries/" + id).andExpect(status().isOk());
+        // 다른 기기에서 번호 인증으로 받은 고객 토큰으로 문의 목록을 봄 - 기록함
+        String phone = customerPhone(seeded);
+        verification(phone, "INQUIRY_ACCESS", ownerId);
+        getAs(customerToken(ownerId, phone, "INQUIRY_ACCESS"), "/api/v1/customer/inquiries")
+                .andExpect(status().isOk());
+
+        getAs(superAdmin, ACCESS_LOGS + "?targetType=INQUIRY&targetId=" + id)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.content", hasSize(1)))
+                .andExpect(jsonPath("$.result.content[0].actorType").value("CUSTOMER"))
+                .andExpect(jsonPath("$.result.content[0].action").value("VIEW"));
     }
 
     @Test
