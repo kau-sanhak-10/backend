@@ -261,6 +261,11 @@ class AdminOperationsFlowTest {
 
         getAs(staff, "/api/v1/admin/stats/usage?from=" + today + "&to=" + today + "&ownerId=" + ownerId)
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.observedAt").isNotEmpty())
+                .andExpect(jsonPath("$.result.total.aiByStage.DECIDE.retries").value(2))
+                .andExpect(jsonPath("$.result.total.aiByStage.DECIDE.retryTokens.input").value(130))
+                .andExpect(jsonPath("$.result.total.aiByStage.SUMMARY.calls").value(0))
+                .andExpect(jsonPath("$.result.total.followUpInquiries").value(1))
                 .andExpect(jsonPath("$.result.from").value(today.toString()))
                 .andExpect(jsonPath("$.result.owners", hasSize(1)))
                 .andExpect(jsonPath("$.result.owners[0].ownerId").value((int) ownerId))
@@ -287,6 +292,46 @@ class AdminOperationsFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.owners[?(@.ownerId == " + ownerId + ")].usage.ai.calls")
                         .value(contains(4)));
+    }
+
+    @Test
+    @DisplayName("신규 문의 기준 이관·보완은 중복 없이, 취소·수동·확정 전 개입은 자동예약에서 제외")
+    void usageCohortAndStages() throws Exception {
+        long auto = inquiry();
+        long handoff = inquiry();
+        long assisted = inquiry();
+        long canceled = inquiry();
+        jdbc.update("UPDATE reservation SET inquiry_id = ? WHERE id = ?", auto, reservation("COMPLETED"));
+        jdbc.update("UPDATE reservation SET inquiry_id = ? WHERE id = ?", handoff, reservation("CONFIRMED"));
+        jdbc.update("UPDATE reservation SET inquiry_id = ? WHERE id = ?", assisted, reservation("CONFIRMED"));
+        jdbc.update("UPDATE reservation SET inquiry_id = ? WHERE id = ?", canceled, reservation("CANCELED"));
+        jdbc.update("UPDATE reservation SET is_manual = true WHERE id = ?", reservation("CONFIRMED"));
+        jdbc.update("INSERT INTO message (inquiry_id, sender, delivery_status, created_at) VALUES "
+                + "(?, 'OWNER', 'SENT', now() + interval '1 minute'), (?, 'OWNER', 'SENT', now() - interval '1 minute')",
+                auto, assisted);
+        jdbc.update("INSERT INTO handoff_request (inquiry_id, request_type, status, created_at) "
+                + "VALUES (?, 'DIRECT_CHAT', 'DONE', now() - interval '1 minute')", handoff);
+        long msg = message(handoff, "SENT");
+        aiCall(handoff, msg, "question", "SUCCESS", 12, 2, 100, "now()");
+        aiCall(handoff, msg, "again", "SUCCESS", 10, 3, 200, "now()");
+        jdbc.update("INSERT INTO ai_decision (inquiry_id, stage, decided_by, status, action, latency_ms) VALUES "
+                + "(?, 'DECIDE', 'RULE', 'SUCCESS', 'ESCALATE_TO_OWNER', 600), "
+                + "(?, 'EXTRACT', 'RULE', 'SUCCESS', 'ESCALATE_TO_OWNER', 100)", handoff, auto);
+
+        getAs(staff, "/api/v1/admin/stats/usage?ownerId=" + ownerId)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.total.inquiries").value(4))
+                .andExpect(jsonPath("$.result.total.reservations").value(5))
+                .andExpect(jsonPath("$.result.total.confirmedReservations").value(3))
+                .andExpect(jsonPath("$.result.total.canceledReservations").value(1))
+                .andExpect(jsonPath("$.result.total.completedReservations").value(1))
+                .andExpect(jsonPath("$.result.total.autoBookedInquiries").value(1))
+                .andExpect(jsonPath("$.result.total.handoffInquiries").value(1))
+                .andExpect(jsonPath("$.result.total.ownerInterventions").value(2))
+                .andExpect(jsonPath("$.result.total.followUpInquiries").value(1))
+                .andExpect(jsonPath("$.result.owners[0].usage.aiByStage.DECIDE.calls").value(3))
+                .andExpect(jsonPath("$.result.total.aiByStage.EXTRACT.calls").value(1))
+                .andExpect(jsonPath("$.result.total.ai.avgLatencyMs").value(250));
     }
 
     @Test
