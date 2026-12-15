@@ -42,11 +42,10 @@ public class CustomerInquiryService {
     private final AiDecisionRepository aiDecisionRepository;
     private final HandoffRequestRepository handoffRepository;
 
+    // 접근 기록을 남기지 않음 - 문의 토큰(고객 본인)만 부르고, 상담 화면이 응대자 변경을 보려고 몇 초마다 부름 (#89)
+    // 남기면 사장님·운영자 기록이 묻힘. 조회 토큰으로 문의를 찾는 경로(InquiryRecoveryService)는 그대로 기록
     public InquiryDetailResponse getInquiry(AuthPrincipal principal, Long inquiryId) {
-        Inquiry inquiry = inquiryAccess.find(principal, inquiryId);
-        InquiryDetailResponse response = detail(inquiry);
-        AccessLog.record(principal, "VIEW", "inquiry", inquiryId);
-        return response;
+        return detail(inquiryAccess.find(principal, inquiryId));
     }
 
     @Transactional
