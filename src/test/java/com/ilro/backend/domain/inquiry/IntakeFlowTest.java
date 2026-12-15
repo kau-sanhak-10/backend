@@ -475,6 +475,12 @@ class IntakeFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.messages[?(@.content == '난방이 안 돼요')]").isNotEmpty())
                 .andExpect(jsonPath("$.result.messages[?(@.content == '상담 더 할 수 있을까요?')]").isEmpty());
+
+        // 예약 후 사장님이 직접 응대를 시작하면 고객 답장은 받음 (AI 분석은 요청하지 않음)
+        jdbc.update("UPDATE inquiry SET handler_mode = 'OWNER' WHERE id = ?", session.inquiryId());
+        postAs(session.token(), session.path("/messages"), message("owner-reply", "101동 202호예요"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.result.aiStatus").value("NONE"));
     }
 
     @Test

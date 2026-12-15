@@ -8,6 +8,7 @@ import com.ilro.backend.domain.inquiry.dto.SendMessageRequest;
 import com.ilro.backend.domain.inquiry.dto.SendMessageResponse;
 import com.ilro.backend.domain.inquiry.dto.SendMessageResponse.AiStatus;
 import com.ilro.backend.domain.inquiry.entity.ConsentType;
+import com.ilro.backend.domain.inquiry.entity.HandlerMode;
 import com.ilro.backend.domain.inquiry.entity.Inquiry;
 import com.ilro.backend.domain.inquiry.entity.InquiryStatus;
 import com.ilro.backend.domain.inquiry.entity.Message;
@@ -106,8 +107,10 @@ public class InquiryMessageService {
             return new SentMessage(SendMessageResponse.of(sent.get(), ownerOnly ? AiStatus.NONE : aiStatus(inquiry)), false);
         }
         inquiryAccess.checkWritable(inquiry);
-        // 예약된 상담은 고객 대화를 받지 않음 - 같은 clientMsgId 재전송은 위에서 처음 결과를 돌려줌
-        if (!ownerOnly && inquiry.getStatus() == InquiryStatus.BOOKED) {
+        // 예약된 상담은 덕구가 답하지 않으므로 고객 대화를 받지 않음 - 같은 clientMsgId 재전송은 위에서 처음 결과를 돌려줌
+        // 사장님이 직접 응대 중이면(예약 후 takeOver 포함) 고객 답장은 받음
+        if (!ownerOnly && inquiry.getStatus() == InquiryStatus.BOOKED
+                && inquiry.getHandlerMode() == HandlerMode.AI) {
             throw new BusinessException(InquiryErrorCode.INQUIRY_BOOKED);
         }
         List<Photo> photos = attachablePhotos(inquiry, photoIds);
