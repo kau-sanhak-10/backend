@@ -383,6 +383,27 @@ class AdminPrivacyFlowTest {
     }
 
     @Test
+    @DisplayName("접근 기록 - 고객이 문의 토큰으로 자기 문의를 본 것은 남기지 않고, 번호 인증 토큰으로 문의를 찾은 것은 남김 (#89)")
+    void customerAccessLogs() throws Exception {
+        Seeded seeded = closedInquiry();
+        long id = seeded.inquiryId();
+        // 상담 화면이 응대자 변경을 보려고 몇 초마다 부르는 조회 - 기록하지 않음
+        getAs(seeded.token(), "/api/v1/customer/inquiries/" + id).andExpect(status().isOk());
+        getAs(seeded.token(), "/api/v1/customer/inquiries/" + id).andExpect(status().isOk());
+        // 다른 기기에서 번호 인증으로 받은 고객 토큰으로 문의 목록을 봄 - 기록함
+        String phone = customerPhone(seeded);
+        verification(phone, "INQUIRY_ACCESS", ownerId);
+        getAs(customerToken(ownerId, phone, "INQUIRY_ACCESS"), "/api/v1/customer/inquiries")
+                .andExpect(status().isOk());
+
+        getAs(superAdmin, ACCESS_LOGS + "?targetType=INQUIRY&targetId=" + id)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.content", hasSize(1)))
+                .andExpect(jsonPath("$.result.content[0].actorType").value("CUSTOMER"))
+                .andExpect(jsonPath("$.result.content[0].action").value("VIEW"));
+    }
+
+    @Test
     @DisplayName("보관기간 근거 - 기간이 지난 문의만 지우고, 확인 뒤에 바뀐 문의는 잠근 뒤 다시 확인해서 남기며, 지운 문의는 다시 요청해도 됨")
     void retentionExpired() throws Exception {
         // 보관기간이 30일로 정해진 경우 (지금 설정에는 없어서 서비스를 직접 만듦)
