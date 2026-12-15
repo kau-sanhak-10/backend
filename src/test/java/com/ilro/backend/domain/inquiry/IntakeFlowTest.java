@@ -457,6 +457,33 @@ class IntakeFlowTest {
     }
 
     @Test
+    @DisplayName("예약된 상담은 고객 메시지 409 INQUIRY_BOOKED (재전송은 처음 결과), 대화 조회는 그대로")
+    void bookedInquiryRejectsCustomerMessages() throws Exception {
+        Session session = startInquiry(ALL_CONSENTS);
+        postAs(session.token(), session.path("/messages"), message("before-book", "난방이 안 돼요"))
+                .andExpect(status().isCreated());
+
+        jdbc.update("UPDATE inquiry SET status = 'BOOKED' WHERE id = ?", session.inquiryId());
+        postAs(session.token(), session.path("/messages"), message("after-book", "상담 더 할 수 있을까요?"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INQUIRY_BOOKED"))
+                .andExpect(jsonPath("$.message").value(
+                        "이미 접수된 상담 내역입니다. 자세한 내용 혹은 변동 있을 시에는 사장님께 연락해주길 바랍니다."));
+        postAs(session.token(), session.path("/messages"), message("before-book", "난방이 안 돼요"))
+                .andExpect(status().isOk());
+        getAs(session.token(), session.path("/messages"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.messages[?(@.content == '난방이 안 돼요')]").isNotEmpty())
+                .andExpect(jsonPath("$.result.messages[?(@.content == '상담 더 할 수 있을까요?')]").isEmpty());
+
+        // 예약 후 사장님이 직접 응대를 시작하면 고객 답장은 받음 (AI 분석은 요청하지 않음)
+        jdbc.update("UPDATE inquiry SET handler_mode = 'OWNER' WHERE id = ?", session.inquiryId());
+        postAs(session.token(), session.path("/messages"), message("owner-reply", "101동 202호예요"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.result.aiStatus").value("NONE"));
+    }
+
+    @Test
     @DisplayName("방문정보 저장 - 번호 정규화·고객 연결, version 1씩, 이전 version이면 409, 다른 번호면 인증 초기화")
     void visitInfo() throws Exception {
         Session session = startInquiry(ALL_CONSENTS);
