@@ -1,18 +1,25 @@
 package com.ilro.backend.domain.admin.dto;
 
+import com.ilro.backend.domain.ai.entity.AiStage;
+
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 // 이용 집계 (O-12, 명세 4.8) - 업체별 문의·예약·AI 처리량·오류·호출시간
 // from·to: 한국 날짜 (둘 다 포함) / total: 아래 업체들을 모두 더한 값 / owners: 업체 ID 순
 // 숫자만 - 고객 이름·번호·대화 내용은 없음
-public record UsageStatsResponse(LocalDate from, LocalDate to, Usage total, List<OwnerUsage> owners) {
+public record UsageStatsResponse(LocalDate from, LocalDate to, Instant observedAt, Usage total, List<OwnerUsage> owners) {
 
     public record OwnerUsage(Long ownerId, String businessName, Usage usage) {
     }
 
-    // inquiries·reservations: 기간 안에 만든 문의·예약 수
-    public record Usage(long inquiries, long reservations, Ai ai) {
+    // 기간에 생성된 문의와 예약은 별도 집계. 자동예약 분모는 신규 문의, 분자는 조회 시점까지
+    // 이관·사장님 답변·정보 수정 없이 예약을 확정한 문의 (취소 제외, 방문 완료 포함).
+    public record Usage(long inquiries, long reservations, long confirmedReservations, long completedReservations,
+                        long canceledReservations, long handoffInquiries, long followUpInquiries,
+                        long ownerInterventions, long autoBookedInquiries, Ai ai, Map<AiStage, Ai> aiByStage) {
     }
 
     // AI 서버 호출 (ai_decision 한 행 = 호출 한 번)
