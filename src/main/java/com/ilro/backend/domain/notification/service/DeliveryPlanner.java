@@ -1,5 +1,7 @@
 package com.ilro.backend.domain.notification.service;
 
+import com.ilro.backend.domain.inquiry.entity.Inquiry;
+import com.ilro.backend.domain.inquiry.entity.InquiryStatus;
 import com.ilro.backend.domain.inquiry.repository.InquiryRepository;
 import com.ilro.backend.domain.notification.entity.Notification;
 import com.ilro.backend.domain.notification.entity.NotificationChannel;
@@ -29,6 +31,8 @@ import java.util.Optional;
 //   탈퇴한 업체 / 취소된 예약의 확정 알림 / 끝난 변경 제안·요청 / 삭제된 문의 / 사장님이 꺼 둔 유형
 // 고객 문자: 예약에 저장된 고객 번호로, 업체명·결과 종류·방문일시·확인 링크만 (주소·증상·사진·메모 X)
 //   링크는 업체 접수 링크 - 열어도 번호 인증(RESERVATION_LOOKUP)을 해야 예약이 보임
+// 사장님 상담 메시지 문자(#95)는 문의 기준 - 문의 고객 번호로, 업체명·안내·링크만 (메시지 내용 X)
+//   삭제·종료된 문의, 고객이 없거나 휴대전화 인증 전인 문의면 Skip
 // 사장님 푸시: 내용 없는 푸시라 받는 사람(업체)만 정함
 @Component
 public class DeliveryPlanner {
@@ -88,6 +92,10 @@ public class DeliveryPlanner {
     // ---------- 고객 문자 ----------
 
     private Plan customerSms(Notification notification, Owner owner, Instant now) {
+        if (notification.getRefType() == NotificationRefType.INQUIRY
+                && notification.getEventType() == NotificationEventType.OWNER_MESSAGE) {
+            return ownerMessageSms(notification, owner);
+        }
         if (notification.getRefType() != NotificationRefType.RESERVATION) {
             return new Skip("customer sms without reservation");
         }
@@ -108,11 +116,28 @@ public class DeliveryPlanner {
         return new Sms(reservation.getCustomer().getPhone(), text);
     }
 
+    private Plan ownerMessageSms(Notification notification, Owner owner) {
+        Optional<Inquiry> found = inquiryRepository.findById(notification.getRefId());
+        if (found.isEmpty() || found.get().isDeleted() || found.get().getStatus() == InquiryStatus.CLOSED) {
+            return new Skip("inquiry deleted or closed");
+        }
+        Inquiry inquiry = found.get();
+        if (inquiry.getCustomer() == null || inquiry.getPhoneVerifiedAt() == null) {
+            return new Skip("inquiry phone not verified");
+        }
+        return new Sms(inquiry.getCustomer().getPhone(), "[일로] " + owner.getBusinessName()
+                + " 사장님이 상담 메시지를 보냈어요. 아래에서 확인해 주세요." + link(owner));
+    }
+
+    private String link(Owner owner) {
+        return "\n확인: " + intakeBaseUrl + LINK_PATH + owner.getLinkToken();
+    }
+
     // 문안 - 앞에 [일로]와 업체명, 끝에 확인 링크
     private String smsText(NotificationEventType eventType, Owner owner, Reservation reservation,
                            ReservationChange change) {
         String head = "[일로] " + owner.getBusinessName() + " ";
-        String link = "\n확인: " + intakeBaseUrl + LINK_PATH + owner.getLinkToken();
+        String link = link(owner);
         return switch (eventType) {
             case RESERVATION_CONFIRMED, NEW_RESERVATION -> head + "방문 예약이 확정됐어요.\n방문: "
                     + VISIT_TIME.format(reservation.getStartAt()) + link;
@@ -154,7 +179,7 @@ public class DeliveryPlanner {
             case NEEDS_CHECK -> NotifySettingType.NEEDS_CHECK;
             case CHANGE, CHANGE_PROPOSED, CHANGE_APPLIED -> NotifySettingType.CHANGE;
             case RESERVATION_CANCELED, CANCEL -> NotifySettingType.CANCEL;
-            case RESULT -> null;
+            case RESULT, OWNER_MESSAGE -> null;
         };
     }
 

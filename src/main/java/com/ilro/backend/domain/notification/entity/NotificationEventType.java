@@ -10,5 +10,6 @@ public enum NotificationEventType {
     RESERVATION_CONFIRMED, // 예약 확정
     CHANGE_PROPOSED, // 변경 시간 제안
     CHANGE_APPLIED, // 변경 확정
-    RESERVATION_CANCELED // 예약 취소
+    RESERVATION_CANCELED, // 예약 취소
+    OWNER_MESSAGE // 사장님 상담 메시지 (고객 문자, #95)
 }
