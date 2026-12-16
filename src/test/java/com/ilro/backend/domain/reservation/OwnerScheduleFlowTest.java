@@ -279,7 +279,7 @@ class OwnerScheduleFlowTest {
         jdbc.update("UPDATE owner SET status = 'RESTRICTED' WHERE id = ?", ownerId);
         ManualReservationRequest request = new ManualReservationRequest(accounts.newPhone(), null, ADDRESS,
                 new BigDecimal("37.634"), new BigDecimal("126.832"), workTypeId,
-                OffsetDateTime.parse(time(monday, "14:00")), false);
+                OffsetDateTime.parse(time(monday, "14:00")), false, null);
         assertThatThrownBy(() -> manualReservationService.create(ownerId, UUID.randomUUID().toString(), request))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(AuthErrorCode.OWNER_RESTRICTED));
@@ -478,6 +478,95 @@ class OwnerScheduleFlowTest {
 
     // ---------- 도우미 ----------
 
+    @Test
+    @DisplayName("문의에서 잡는 수동 예약 - 예약을 문의에 연결, 문의 BOOKED·version 증가, 진행 중 연결 요청 DONE, 같은 키는 200")
+    void manualReservationLinkedToInquiry() throws Exception {
+        String phone = accounts.newPhone();
+        long inquiryId = inquiry(phone, "OWNER_CHECK");
+        long handoffId = jdbc.queryForObject("INSERT INTO handoff_request (inquiry_id, request_type, status) "
+                + "VALUES (?, 'DIRECT_CHAT', 'WAITING') RETURNING id", Long.class, inquiryId);
+        int versionBefore = inquiryVersion(inquiryId);
+        String key = UUID.randomUUID().toString();
+        String body = linked(phone, time(monday, "10:00"), inquiryId);
+
+        long reservationId = reservationId(createManual(key, body)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.result.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.result.notifications", hasSize(1)))
+                .andExpect(jsonPath("$.result.notifications[0].recipient").value("CUSTOMER")));
+        assertThat(jdbc.queryForMap("SELECT inquiry_id, is_manual FROM reservation WHERE id = ?", reservationId))
+                .containsEntry("inquiry_id", inquiryId)
+                .containsEntry("is_manual", true);
+        assertThat(jdbc.queryForObject("SELECT status FROM inquiry WHERE id = ?", String.class, inquiryId))
+                .isEqualTo("BOOKED");
+        assertThat(inquiryVersion(inquiryId)).isEqualTo(versionBefore + 1);
+        assertThat(jdbc.queryForMap("SELECT status, resolved_at IS NOT NULL AS resolved FROM handoff_request "
+                + "WHERE id = ?", handoffId))
+                .containsEntry("status", "DONE")
+                .containsEntry("resolved", true);
+        // 고객 문자는 자동 예약 확정과 같은 사건 (같은 문안)
+        assertThat(jdbc.queryForList("SELECT event_type || ':' || recipient || ':' || channel FROM notification "
+                + "WHERE ref_type = 'RESERVATION' AND ref_id = ?", String.class, reservationId))
+                .containsExactly("RESERVATION_CONFIRMED:CUSTOMER:SMS");
+
+        createManual(key, body)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.reservationId").value(reservationId));
+        assertThat(inquiryVersion(inquiryId)).isEqualTo(versionBefore + 1);
+        // 같은 키로 문의만 바꾸면 다른 요청
+        createManual(key, linked(phone, time(monday, "10:00"), inquiry(phone, "OWNER_CHECK")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
+    }
+
+    @Test
+    @DisplayName("문의에서 잡는 수동 예약 - 이미 예약 있음 409, 번호 다름 400, 종료 409, 다른 업체 404 (아무것도 저장 안 함)")
+    void manualReservationLinkedToInquiryBlocked() throws Exception {
+        String phone = accounts.newPhone();
+        long booked = inquiry(phone, "OWNER_CHECK");
+        long reservationId = reservationId(createManual(UUID.randomUUID().toString(),
+                linked(phone, time(monday, "10:00"), booked)).andExpect(status().isCreated()));
+        createManual(UUID.randomUUID().toString(), linked(phone, time(monday, "14:00"), booked))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("RESERVATION_ALREADY_EXISTS"))
+                .andExpect(jsonPath("$.result.reservationId").value(reservationId));
+
+        long other = inquiry(phone, "OWNER_CHECK");
+        createManual(UUID.randomUUID().toString(), linked(accounts.newPhone(), time(monday, "14:00"), other))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+        assertThat(jdbc.queryForObject("SELECT status FROM inquiry WHERE id = ?", String.class, other))
+                .isEqualTo("OWNER_CHECK");
+
+        createManual(UUID.randomUUID().toString(), linked(phone, time(monday, "14:00"), inquiry(phone, "CLOSED")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INQUIRY_CLOSED"));
+
+        long otherOwner = accounts.approvedOwner(accounts.newPhone());
+        long foreign = jdbc.queryForObject("INSERT INTO inquiry (owner_id, status) VALUES (?, 'OWNER_CHECK') "
+                + "RETURNING id", Long.class, otherOwner);
+        createManual(UUID.randomUUID().toString(), linked(phone, time(monday, "14:00"), foreign))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("INQUIRY_NOT_FOUND"));
+        assertThat(manualCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("문의에서 잡는 수동 예약 - 방문정보 전 문의(고객 없음)도 연결, 고객은 요청 번호로")
+    void manualReservationLinkedToInquiryWithoutCustomer() throws Exception {
+        long inquiryId = jdbc.queryForObject("INSERT INTO inquiry (owner_id, status) VALUES (?, 'COLLECTING') "
+                + "RETURNING id", Long.class, ownerId);
+        String phone = accounts.newPhone();
+        long reservationId = reservationId(createManual(UUID.randomUUID().toString(),
+                linked(phone, time(monday, "10:00"), inquiryId)).andExpect(status().isCreated()));
+        assertThat(jdbc.queryForMap("SELECT r.inquiry_id, c.phone FROM reservation r JOIN customer c "
+                + "ON c.id = r.customer_id WHERE r.id = ?", reservationId))
+                .containsEntry("inquiry_id", inquiryId)
+                .containsEntry("phone", phone);
+        assertThat(jdbc.queryForObject("SELECT status FROM inquiry WHERE id = ?", String.class, inquiryId))
+                .isEqualTo("BOOKED");
+    }
+
     private void assertManualBlocked(String startAt, boolean acknowledge, String reason) throws Exception {
         createManual(UUID.randomUUID().toString(), manual(accounts.newPhone(), null, startAt, acknowledge))
                 .andExpect(status().isConflict())
@@ -489,6 +578,24 @@ class OwnerScheduleFlowTest {
         return "{\"customerPhone\":\"" + phone + "\"," + (name == null ? "" : "\"customerName\":\"" + name + "\",")
                 + "\"address\":\"" + ADDRESS + "\",\"lat\":37.634,\"lng\":126.832,\"workTypeId\":" + workTypeId
                 + ",\"startAt\":\"" + startAt + "\",\"acknowledgeOutsideHours\":" + acknowledgeOutsideHours + "}";
+    }
+
+    private String linked(String phone, String startAt, long inquiryId) {
+        return manual(phone, null, startAt, false).replace("}", ",\"inquiryId\":" + inquiryId + "}");
+    }
+
+    // 이 업체의 고객 문의 (고객 행도 만듦)
+    private long inquiry(String phone, String status) {
+        jdbc.update("INSERT INTO customer (owner_id, phone) VALUES (?, ?) ON CONFLICT DO NOTHING", ownerId, phone);
+        long customerId = jdbc.queryForObject("SELECT id FROM customer WHERE owner_id = ? AND phone = ?", Long.class,
+                ownerId, phone);
+        return jdbc.queryForObject("INSERT INTO inquiry (owner_id, customer_id, status, address, lat, lng) "
+                + "VALUES (?, ?, ?, ?, 37.634, 126.832) RETURNING id", Long.class, ownerId, customerId, status,
+                ADDRESS);
+    }
+
+    private int inquiryVersion(long inquiryId) {
+        return jdbc.queryForObject("SELECT version FROM inquiry WHERE id = ?", Integer.class, inquiryId);
     }
 
     private static String block(String startAt, String endAt, String reason, Boolean acknowledge) {
