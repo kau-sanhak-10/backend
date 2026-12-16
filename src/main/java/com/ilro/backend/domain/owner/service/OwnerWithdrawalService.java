@@ -57,6 +57,7 @@ public class OwnerWithdrawalService {
     private final ReservationRepository reservationRepository;
     private final AuthTokenService authTokenService;
     private final Clock clock;
+    private final OwnerProfilePhotoService photos;
 
     @Transactional
     public OwnerWithdrawalResponse withdraw(AuthPrincipal principal, OwnerWithdrawalRequest request) {
@@ -77,6 +78,7 @@ public class OwnerWithdrawalService {
         }
 
         owner.withdraw();
+        photos.delete(owner.getId());
         authTokenService.revokeOwnerTokens(owner.getId());
         AccessLog.record(principal, "WITHDRAW", "owner", owner.getId());
         return new OwnerWithdrawalResponse(owner.getId(), owner.getStatus(), KstTime.of(now));
