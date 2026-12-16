@@ -44,10 +44,10 @@ class MigrationUpgradeTest {
     void migratesEmptyDatabase() {
         flyway(null).migrate();
 
-        assertThat(currentVersion()).isEqualTo("12");
+        assertThat(currentVersion()).isEqualTo("13");
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name <> "
-                        + "'flyway_schema_history'", Integer.class, SCHEMA)).isEqualTo(27);
+                        + "'flyway_schema_history'", Integer.class, SCHEMA)).isEqualTo(28);
     }
 
     @Test
@@ -104,7 +104,7 @@ class MigrationUpgradeTest {
 
         flyway(null).migrate();
 
-        assertThat(currentVersion()).isEqualTo("12");
+        assertThat(currentVersion()).isEqualTo("13");
         // V12: 사장님 상담 메시지 문자 사건을 받음 (기존 사건 종류도 그대로)
         assertThat(jdbc.queryForObject("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
                 + "WHERE conname = 'ck_notification_event_type' AND connamespace = ?::regnamespace", String.class,

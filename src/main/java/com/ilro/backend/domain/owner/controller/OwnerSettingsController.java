@@ -12,18 +12,25 @@ import com.ilro.backend.domain.owner.dto.ServiceAreaSettings;
 import com.ilro.backend.domain.owner.dto.WorkTypeSettings;
 import com.ilro.backend.domain.owner.service.OwnerBookingSettingsService;
 import com.ilro.backend.domain.owner.service.OwnerBusinessService;
+import com.ilro.backend.domain.owner.service.OwnerProfilePhotoService;
 import com.ilro.backend.domain.owner.service.OwnerServiceAreaService;
 import com.ilro.backend.domain.owner.service.OwnerWorkTypeService;
 import com.ilro.backend.global.auth.AuthPrincipal;
 import com.ilro.backend.global.common.response.ApiResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.io.IOException;
 
 // 업체 정보·운영 규칙 (명세 4.4, BE-03) - 업체는 토큰으로만 정해져 다른 업체 설정에 닿을 수 없음
 @RestController
@@ -35,6 +42,18 @@ public class OwnerSettingsController {
     private final OwnerWorkTypeService workTypeService;
     private final OwnerServiceAreaService serviceAreaService;
     private final OwnerBookingSettingsService bookingSettingsService;
+    private final OwnerProfilePhotoService photos;
+
+    @GetMapping("/business/photo")
+    public ResponseEntity<ApiResponse<byte[]>> getPhoto(AuthPrincipal principal) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.onSuccess(photos.get(principal.ownerId())));
+    }
+
+    @PutMapping(value = "/business/photo", consumes = MediaType.IMAGE_JPEG_VALUE)
+    public ApiResponse<byte[]> replacePhoto(AuthPrincipal principal, HttpServletRequest request) throws IOException {
+        return ApiResponse.onSuccess(photos.replace(principal.ownerId(), request.getInputStream()));
+    }
 
     // B-05 상호·대표 연락처·출발지·고객 안내 문구·제공 서비스 문구
     @GetMapping("/business")

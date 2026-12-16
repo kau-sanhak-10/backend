@@ -15,9 +15,13 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import javax.imageio.ImageIO;
 import javax.sql.DataSource;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.util.Base64;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -77,6 +81,33 @@ class OwnerSettingsFlowTest {
     @AfterEach
     void tearDown() {
         accounts.cleanUp();
+    }
+
+    @Test
+    @DisplayName("업체 프로필은 본인만 저장·교체·조회하고, 잘못된 사진은 기존 사진을 덮지 않는다")
+    void privateBusinessPhoto() throws Exception {
+        String path = BUSINESS + "/photo";
+        String other = accounts.ownerToken(accounts.approvedOwner(accounts.newPhone()));
+        mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
+        for (int size : new int[]{128, 384}) {
+            var bytes = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB), "jpeg", bytes);
+            mockMvc.perform(put(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                            .contentType(MediaType.IMAGE_JPEG).content(bytes.toByteArray()))
+                    .andExpect(status().isOk());
+            String stored = Base64.getEncoder().encodeToString(jdbc.queryForObject(
+                    "select jpeg from owner_profile_photo where owner_id=?", byte[].class, ownerId));
+            assertThat(ImageIO.read(new java.io.ByteArrayInputStream(Base64.getDecoder().decode(stored))).getWidth())
+                    .isEqualTo(size);
+            for (byte[] invalid : new byte[][]{{1, 2}, new byte[262145]}) {
+                mockMvc.perform(put(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                .contentType(MediaType.IMAGE_JPEG).content(invalid))
+                        .andExpect(status().isBadRequest());
+            }
+            getAs(token, path).andExpect(status().isOk()).andExpect(jsonPath("$.result").value(stored));
+            getAs(other, path + "?ownerId=" + ownerId).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.result").doesNotExist());
+        }
     }
 
     @Test
