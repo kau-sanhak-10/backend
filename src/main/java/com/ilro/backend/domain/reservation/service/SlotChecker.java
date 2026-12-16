@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 // 방문 시각 검사기 (명세 5.2 3번) - 후보 계산(C-12)·예약 확정(BE-11)·수동 예약(B-18)·변경(B-19)이 같은 검사를 씀
+// 희망 시간 조회(#98)는 이동시간을 뺀 checkWithoutTravel만 씀
 // 방문 시간 = 시작 + 작업시간, 그 앞뒤로 이동시간 + 여유시간이 따로 들어감 (작업시간에 섞지 않음, BE-09)
 // SlotUnavailableReason 순서대로 보고 처음 걸린 이유 하나를 돌려줌
 public final class SlotChecker {
@@ -23,6 +24,15 @@ public final class SlotChecker {
     // 바꾸려는 예약은 부르는 쪽이 day에서 뺌 (ScheduleDay.withoutVisit)
     public static SlotCheck check(ScheduleDay day, Instant start, int workMinutes, GeoPoint destination,
                                   Instant now, TravelTimes travel) {
+        SlotCheck time = checkWithoutTravel(day, start, workMinutes, now);
+        if (!time.isAvailable()) {
+            return time;
+        }
+        return checkTravel(day, start, start.plus(Duration.ofMinutes(workMinutes)), destination, travel);
+    }
+
+    // 이동시간을 빼고 시각만 봄 (지난 시각·영업시간·점심·차단·하루 한도·겹침) - 희망 시간 조회(#98)도 씀
+    public static SlotCheck checkWithoutTravel(ScheduleDay day, Instant start, int workMinutes, Instant now) {
         Instant end = start.plus(Duration.ofMinutes(workMinutes));
         if (start.isBefore(now)) {
             return SlotCheck.unavailable(SlotUnavailableReason.PAST);
@@ -43,7 +53,7 @@ public final class SlotChecker {
         if (day.visits().stream().anyMatch(visit -> visit.overlaps(start, end))) {
             return SlotCheck.unavailable(SlotUnavailableReason.OVERLAP);
         }
-        return checkTravel(day, start, end, destination, travel);
+        return SlotCheck.available(null);
     }
 
     // 앞 방문(없으면 영업 시작 시각의 출발지)에서 끝난 뒤 여유시간 + 이동시간 안에 도착하고
