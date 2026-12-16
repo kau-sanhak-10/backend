@@ -24,6 +24,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -586,6 +587,42 @@ class OwnerInquiryFlowTest {
     }
 
     @Test
+    @DisplayName("사장님 답변 고객 문자 - 인증된 문의만, 고객이 마지막으로 말한 뒤 첫 메시지에만 한 건 (#95)")
+    void ownerMessageSms() throws Exception {
+        Session session = startInquiry();
+        String phone = accounts.newPhone();
+        long customerId = jdbc.queryForObject("INSERT INTO customer (owner_id, phone) VALUES (?, ?) RETURNING id",
+                Long.class, ownerId, phone);
+        jdbc.update("UPDATE inquiry SET customer_id = ?, phone_verified_at = now() WHERE id = ?", customerId,
+                session.inquiryId());
+        long first = send(session, "물이 새요");
+        postAs(ownerToken, session.ownerPath("/takeover"), "").andExpect(status().isOk());
+
+        postAs(ownerToken, session.ownerPath("/messages"), ownerMessage("m-1", "몇 시가 괜찮으세요?"))
+                .andExpect(status().isCreated());
+        postAs(ownerToken, session.ownerPath("/messages"), ownerMessage("m-2", "오후 2시는 어떠세요?"))
+                .andExpect(status().isCreated());
+        assertThat(ownerMessageSms(session)).containsExactly(
+                "INQUIRY:" + session.inquiryId() + ":OWNER_MESSAGE:" + first + ":CUSTOMER:SMS");
+
+        long reply = send(session, "2시 좋아요");
+        postAs(ownerToken, session.ownerPath("/messages"), ownerMessage("m-3", "그럼 2시로 잡을게요"))
+                .andExpect(status().isCreated());
+        assertThat(ownerMessageSms(session)).containsExactly(
+                "INQUIRY:" + session.inquiryId() + ":OWNER_MESSAGE:" + first + ":CUSTOMER:SMS",
+                "INQUIRY:" + session.inquiryId() + ":OWNER_MESSAGE:" + reply + ":CUSTOMER:SMS");
+
+        // 인증 전 문의는 문자 알림을 만들지 않음
+        Session unverified = startInquiry();
+        jdbc.update("UPDATE inquiry SET customer_id = ? WHERE id = ?", customerId, unverified.inquiryId());
+        send(unverified, "보일러가 안 켜져요");
+        postAs(ownerToken, unverified.ownerPath("/takeover"), "").andExpect(status().isOk());
+        postAs(ownerToken, unverified.ownerPath("/messages"), ownerMessage("u-1", "확인해 볼게요"))
+                .andExpect(status().isCreated());
+        assertThat(ownerMessageSms(unverified)).isEmpty();
+    }
+
+    @Test
     @DisplayName("AI 재개 - 안전 신호·필수 항목 판단 대기면 422, 참고 항목 미확인은 막지 않음, 사장님 확인이면 정보 수집부터")
     void resumeAi() throws Exception {
         Session session = startInquiry();
@@ -968,6 +1005,11 @@ class OwnerInquiryFlowTest {
     private int notifications(Session session) {
         return jdbc.queryForObject("SELECT count(*) FROM notification WHERE ref_type = 'INQUIRY' AND ref_id = ? "
                 + "AND event_type = 'NEEDS_CHECK' AND channel = 'IN_APP'", Integer.class, session.inquiryId());
+    }
+
+    private List<String> ownerMessageSms(Session session) {
+        return jdbc.queryForList("SELECT dedupe_key FROM notification WHERE ref_type = 'INQUIRY' AND ref_id = ? "
+                + "AND event_type = 'OWNER_MESSAGE' ORDER BY id", String.class, session.inquiryId());
     }
 
     private static String customerMessage(String clientMsgId, String content) {

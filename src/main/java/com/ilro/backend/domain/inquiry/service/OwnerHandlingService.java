@@ -19,6 +19,7 @@ import com.ilro.backend.domain.inquiry.entity.MessageSender;
 import com.ilro.backend.domain.inquiry.exception.InquiryErrorCode;
 import com.ilro.backend.domain.inquiry.repository.HandoffRequestRepository;
 import com.ilro.backend.domain.inquiry.repository.MessageRepository;
+import com.ilro.backend.domain.notification.service.OwnerMessageNotifier;
 import com.ilro.backend.domain.reservation.entity.Reservation;
 import com.ilro.backend.domain.reservation.entity.ReservationStatus;
 import com.ilro.backend.domain.reservation.repository.ReservationRepository;
@@ -53,6 +54,7 @@ public class OwnerHandlingService {
     private final ReservationRepository reservationRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final AuthTokenService authTokenService;
+    private final OwnerMessageNotifier ownerMessageNotifier;
     private final Clock clock;
 
     // created: 새로 저장했으면 true(201), 같은 clientMsgId 재전송이면 false(200)
@@ -114,6 +116,12 @@ public class OwnerHandlingService {
                 .build();
         message.markSent();
         messageRepository.save(message);
+        // 고객 문자 (#95) - 고객이 마지막으로 말한 뒤 첫 메시지에만
+        Long lastCustomerMessageId = messageRepository
+                .findFirstByInquiryIdAndSenderAndOwnerOnlyFalseOrderByIdDesc(inquiry.getId(), MessageSender.CUSTOMER)
+                .map(Message::getId)
+                .orElse(null);
+        ownerMessageNotifier.notify(inquiry, lastCustomerMessageId);
         AccessLog.record(principal, "UPDATE", "inquiry.messages", inquiryId);
         return new SentMessage(MessageItem.of(message, List.of()), true);
     }

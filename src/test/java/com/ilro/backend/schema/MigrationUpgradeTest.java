@@ -44,7 +44,7 @@ class MigrationUpgradeTest {
     void migratesEmptyDatabase() {
         flyway(null).migrate();
 
-        assertThat(currentVersion()).isEqualTo("11");
+        assertThat(currentVersion()).isEqualTo("12");
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name <> "
                         + "'flyway_schema_history'", Integer.class, SCHEMA)).isEqualTo(27);
@@ -104,7 +104,11 @@ class MigrationUpgradeTest {
 
         flyway(null).migrate();
 
-        assertThat(currentVersion()).isEqualTo("11");
+        assertThat(currentVersion()).isEqualTo("12");
+        // V12: 사장님 상담 메시지 문자 사건을 받음 (기존 사건 종류도 그대로)
+        assertThat(jdbc.queryForObject("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                + "WHERE conname = 'ck_notification_event_type' AND connamespace = ?::regnamespace", String.class,
+                SCHEMA)).contains("'OWNER_MESSAGE'", "'RESERVATION_CONFIRMED'", "'NEW_RESERVATION'");
         // V10: 기존 AI 판단 기록은 실패 단계·매뉴얼 버전이 비어 있고, 검토는 아직 없음
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + S + "ai_decision WHERE failed_stage IS NOT NULL "
                 + "OR manual_version IS NOT NULL", Integer.class)).isZero();

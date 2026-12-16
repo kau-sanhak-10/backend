@@ -87,6 +87,27 @@ class NotificationDispatcherFlowTest {
     }
 
     @Test
+    @DisplayName("사장님 메시지 문자 - 문의 고객 번호로 업체명·안내·링크만 (#95), 인증 전·종료 문의면 SKIPPED")
+    void ownerMessageSms() {
+        long verified = inquiry(customerId, "OWNER_CHECK", true);
+        long sentId = ownerMessageNotification(verified);
+        dispatchAll();
+        assertThat(row(sentId)).containsEntry("send_status", "SENT").containsEntry("attempt_count", 1);
+        assertThat(smsSender.lastMessage(phone)).contains("[일로] 테스트보일러", "사장님이 상담 메시지를 보냈어요",
+                intakeBaseUrl + "/customer/" + accounts.linkToken(ownerId));
+
+        String otherPhone = accounts.newPhone();
+        long other = jdbc.queryForObject("INSERT INTO customer (owner_id, phone) VALUES (?, ?) RETURNING id",
+                Long.class, ownerId, otherPhone);
+        long unverifiedId = ownerMessageNotification(inquiry(other, "OWNER_CHECK", false));
+        long closedId = ownerMessageNotification(inquiry(other, "CLOSED", true));
+        dispatchAll();
+        assertThat(row(unverifiedId)).containsEntry("send_status", "SKIPPED");
+        assertThat(row(closedId)).containsEntry("send_status", "SKIPPED");
+        assertThat(smsSender.hasSentTo(otherPhone)).isFalse();
+    }
+
+    @Test
     @DisplayName("확정 문자 - 보내기 전에 예약이 취소됐으면 SKIPPED, 문자 안 나감")
     void skipsConfirmedWhenCanceled() {
         long reservation = reservation("CANCELED");
@@ -284,6 +305,20 @@ class NotificationDispatcherFlowTest {
                         + "channel, dedupe_key) VALUES (?, ?, ?, 'RESERVATION', ?, ?, ?) RETURNING id", Long.class,
                 ownerId, recipient, eventType, reservation, channel,
                 "RESERVATION:" + reservation + ":" + event + ":" + recipient + ":" + channel);
+    }
+
+    private long inquiry(long customer, String status, boolean verified) {
+        return jdbc.queryForObject("INSERT INTO inquiry (owner_id, customer_id, status, phone_verified_at) "
+                + "VALUES (?, ?, ?, " + (verified ? "now()" : "null") + ") RETURNING id", Long.class, ownerId,
+                customer, status);
+    }
+
+    // 중복 키는 OwnerMessageNotifier와 같은 모양 - INQUIRY:{문의ID}:OWNER_MESSAGE:{고객 메시지 ID}:CUSTOMER:SMS
+    private long ownerMessageNotification(long inquiryId) {
+        return jdbc.queryForObject("INSERT INTO notification (owner_id, recipient, event_type, ref_type, ref_id, "
+                        + "channel, dedupe_key) VALUES (?, 'CUSTOMER', 'OWNER_MESSAGE', 'INQUIRY', ?, 'SMS', ?) "
+                        + "RETURNING id", Long.class, ownerId, inquiryId,
+                "INQUIRY:" + inquiryId + ":OWNER_MESSAGE:0:CUSTOMER:SMS");
     }
 
     private void subscribe(String endpoint) {
