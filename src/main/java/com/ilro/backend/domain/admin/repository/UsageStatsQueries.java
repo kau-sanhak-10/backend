@@ -1,5 +1,6 @@
 package com.ilro.backend.domain.admin.repository;
 
+import com.ilro.backend.domain.ai.entity.AiStage;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Tuple;
 import lombok.RequiredArgsConstructor;
@@ -25,14 +26,15 @@ public class UsageStatsQueries {
 
     private static final String SQL = """
             WITH ai AS (
-                SELECT i.owner_id, d.status, d.input_tokens, d.output_tokens, d.latency_ms, d.created_at,
-                       ROW_NUMBER() OVER (PARTITION BY d.inquiry_id, COALESCE(d.request_id, 'id:' || d.id)
+                SELECT i.owner_id, d.stage, d.status, d.input_tokens, d.output_tokens, d.latency_ms, d.created_at,
+                       ROW_NUMBER() OVER (PARTITION BY d.inquiry_id, d.stage, d.request_id,
+                                          CASE WHEN d.request_id IS NULL THEN d.id END
                                           ORDER BY d.id) AS attempt
                 FROM ai_decision d JOIN inquiry i ON i.id = d.inquiry_id
                 WHERE d.created_at >= :scanFrom AND d.created_at < :to
                   AND (:ownerId = -1 OR i.owner_id = :ownerId)
             ), ai_stats AS (
-                SELECT owner_id,
+                SELECT owner_id, stage,
                        count(*) AS calls,
                        count(*) FILTER (WHERE attempt = 1) AS first_calls,
                        count(*) FILTER (WHERE attempt > 1) AS retries,
@@ -49,18 +51,62 @@ public class UsageStatsQueries {
                        count(latency_ms) AS latency_count,
                        coalesce(max(latency_ms), 0) AS latency_max
                 FROM ai WHERE created_at >= :from
-                GROUP BY owner_id
-            ), inq AS (
-                SELECT owner_id, count(*) AS inquiries FROM inquiry
+                GROUP BY owner_id, stage
+            ), cohort AS (
+                SELECT id, owner_id FROM inquiry
                 WHERE created_at >= :from AND created_at < :to AND (:ownerId = -1 OR owner_id = :ownerId)
+            ), events AS (
+                SELECT d.inquiry_id, d.created_at,
+                       CASE WHEN d.action IN ('ASK_MORE_INFO','REQUEST_IMAGE') THEN 'ASK' ELSE 'HANDOFF' END AS kind
+                FROM ai_decision d JOIN cohort i ON i.id = d.inquiry_id
+                WHERE d.status = 'SUCCESS' AND d.stage = 'DECIDE'
+                  AND d.action IN ('ASK_MORE_INFO','REQUEST_IMAGE','ESCALATE_TO_OWNER','COMPLETE')
+                UNION ALL
+                SELECT h.inquiry_id, h.created_at, 'HANDOFF' FROM handoff_request h JOIN cohort i ON i.id = h.inquiry_id
+                UNION ALL
+                SELECT n.ref_id, n.created_at, 'HANDOFF' FROM notification n
+                JOIN cohort i ON i.id = n.ref_id AND i.owner_id = n.owner_id
+                WHERE n.ref_type = 'INQUIRY' AND n.recipient = 'OWNER' AND n.event_type = 'NEEDS_CHECK'
+                  AND n.channel = 'IN_APP' AND n.created_at >= :from
+                UNION ALL
+                SELECT m.inquiry_id, m.created_at, 'OWNER' FROM message m JOIN cohort i ON i.id = m.inquiry_id
+                WHERE m.sender = 'OWNER' AND m.delivery_status = 'SENT'
+                UNION ALL
+                SELECT f.inquiry_id, f.created_at, 'OWNER' FROM inquiry_field f JOIN cohort i ON i.id = f.inquiry_id
+                WHERE f.source = 'OWNER'
+                UNION ALL
+                SELECT r.inquiry_id, r.created_at, 'BOOKED' FROM reservation r
+                JOIN cohort i ON i.id = r.inquiry_id AND i.owner_id = r.owner_id
+                WHERE NOT r.is_manual AND r.status IN ('CONFIRMED','COMPLETED')
+            ), first_events AS (
+                SELECT inquiry_id,
+                       min(created_at) FILTER (WHERE kind = 'HANDOFF') AS handoff_at,
+                       min(created_at) FILTER (WHERE kind = 'OWNER') AS owner_at,
+                       min(created_at) FILTER (WHERE kind = 'BOOKED') AS booked_at,
+                       bool_or(kind = 'ASK') AS asked
+                FROM events GROUP BY inquiry_id
+            ), inq AS (
+                SELECT i.owner_id, count(*) AS inquiries, count(e.handoff_at) AS handoffs,
+                       count(e.owner_at) AS interventions, count(*) FILTER (WHERE e.asked) AS follow_ups,
+                       count(e.booked_at) FILTER (WHERE (e.handoff_at IS NULL OR e.handoff_at > e.booked_at)
+                           AND (e.owner_at IS NULL OR e.owner_at > e.booked_at)) AS auto_booked
+                FROM cohort i LEFT JOIN first_events e ON e.inquiry_id = i.id
                 GROUP BY owner_id
             ), res AS (
-                SELECT owner_id, count(*) AS reservations FROM reservation
+                SELECT owner_id, count(*) AS reservations,
+                       count(*) FILTER (WHERE status = 'CONFIRMED') AS confirmed,
+                       count(*) FILTER (WHERE status = 'COMPLETED') AS completed,
+                       count(*) FILTER (WHERE status = 'CANCELED') AS canceled
+                FROM reservation
                 WHERE created_at >= :from AND created_at < :to AND (:ownerId = -1 OR owner_id = :ownerId)
                 GROUP BY owner_id
             )
             SELECT o.id AS owner_id, o.business_name AS business_name,
                    coalesce(inq.inquiries, 0) AS inquiries, coalesce(res.reservations, 0) AS reservations,
+                   coalesce(res.confirmed, 0) AS confirmed, coalesce(res.completed, 0) AS completed,
+                   coalesce(res.canceled, 0) AS canceled, coalesce(inq.handoffs, 0) AS handoffs,
+                   coalesce(inq.interventions, 0) AS interventions, coalesce(inq.follow_ups, 0) AS follow_ups,
+                   coalesce(inq.auto_booked, 0) AS auto_booked, a.stage,
                    coalesce(a.calls, 0) AS calls, coalesce(a.first_calls, 0) AS first_calls,
                    coalesce(a.retries, 0) AS retries, coalesce(a.failed, 0) AS failed,
                    coalesce(a.timeout, 0) AS timeout, coalesce(a.invalid_output, 0) AS invalid_output,
@@ -75,13 +121,15 @@ public class UsageStatsQueries {
             LEFT JOIN ai_stats a ON a.owner_id = o.id
             WHERE (:ownerId = -1 AND (inq.owner_id IS NOT NULL OR res.owner_id IS NOT NULL OR a.owner_id IS NOT NULL))
                OR o.id = :ownerId
-            ORDER BY o.id
+            ORDER BY o.id, a.stage
             """;
 
     private final EntityManager entityManager;
 
-    // 업체 한 줄 - latencySum·latencyCount는 평균을 내려고 (전체 합계의 평균도 같은 방식으로)
-    public record Row(Long ownerId, String businessName, long inquiries, long reservations, long calls,
+    // 단계별 한 줄. 같은 업체의 문의·예약 건수는 한 번만 합산한다.
+    public record Row(Long ownerId, String businessName, long inquiries, long reservations, long confirmed,
+                      long completed, long canceled, long handoffs, long followUps, long interventions,
+                      long autoBooked, AiStage stage, long calls,
                       long firstCalls, long retries, long failed, long timeout, long invalidOutput, long stale,
                       long firstInput, long firstOutput, long retryInput, long retryOutput, long retryLatency,
                       long latencySum, long latencyCount, long latencyMax) {
@@ -100,8 +148,11 @@ public class UsageStatsQueries {
     }
 
     private static Row row(Tuple t) {
+        String stage = t.get("stage", String.class);
         return new Row(number(t, "owner_id"), t.get("business_name", String.class), number(t, "inquiries"),
-                number(t, "reservations"), number(t, "calls"), number(t, "first_calls"), number(t, "retries"),
+                number(t, "reservations"), number(t, "confirmed"), number(t, "completed"), number(t, "canceled"),
+                number(t, "handoffs"), number(t, "follow_ups"), number(t, "interventions"), number(t, "auto_booked"),
+                stage == null ? null : AiStage.valueOf(stage), number(t, "calls"), number(t, "first_calls"), number(t, "retries"),
                 number(t, "failed"), number(t, "timeout"), number(t, "invalid_output"), number(t, "stale"),
                 number(t, "first_input"), number(t, "first_output"), number(t, "retry_input"),
                 number(t, "retry_output"), number(t, "retry_latency"), number(t, "latency_sum"),

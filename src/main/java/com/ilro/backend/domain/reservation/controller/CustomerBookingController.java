@@ -4,6 +4,7 @@ import com.ilro.backend.domain.reservation.dto.AvailableSlotsResponse;
 import com.ilro.backend.domain.reservation.dto.ReservationConfirmRequest;
 import com.ilro.backend.domain.reservation.dto.ReservationConfirmResponse;
 import com.ilro.backend.domain.reservation.service.AvailableSlotService;
+import com.ilro.backend.domain.reservation.service.PreferredSlotService;
 import com.ilro.backend.domain.reservation.service.ReservationConfirmService;
 import com.ilro.backend.global.auth.AuthPrincipal;
 import com.ilro.backend.global.common.response.ApiResponse;
@@ -33,6 +34,7 @@ import java.time.LocalDate;
 public class CustomerBookingController {
 
     private final AvailableSlotService availableSlotService;
+    private final PreferredSlotService preferredSlotService;
     private final ReservationConfirmService reservationConfirmService;
 
     // C-12 방문 가능 시간 후보 - from(기본 오늘, yyyy-MM-dd)부터 days일(기본 3, 최대 14)
@@ -44,6 +46,17 @@ public class CustomerBookingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(defaultValue = "3") @Min(1) @Max(14) int days) {
         return ApiResponse.onSuccess(availableSlotService.availableSlots(principal, inquiryId, from, days));
+    }
+
+    // 희망 방문시간 조회 (#98) - 자동 예약이 안 되는 문의도 사장님 일정상 비어 보이는 시간, 응답은 C-12와 같음
+    // 조회만 함: 문의 상태를 바꾸지 않고 자동 예약 조건 422·사장님 응대 중 409 없음, 이동시간은 보지 않음
+    // 종료 409 INQUIRY_CLOSED, 이미 예약 있음 409 RESERVATION_ALREADY_EXISTS
+    @GetMapping("/preferred-slots")
+    public ApiResponse<AvailableSlotsResponse> preferredSlots(
+            AuthPrincipal principal, @PathVariable Long inquiryId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(defaultValue = "3") @Min(1) @Max(14) int days) {
+        return ApiResponse.onSuccess(preferredSlotService.preferredSlots(principal, inquiryId, from, days));
     }
 
     // C-13 예약 최종 확정 - 헤더 Idempotency-Key(UUID) 필수, 새로 저장하면 201, 같은 요청을 다시 받으면 처음 결과를 200

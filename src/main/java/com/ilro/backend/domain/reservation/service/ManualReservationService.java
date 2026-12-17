@@ -3,6 +3,14 @@ package com.ilro.backend.domain.reservation.service;
 import com.ilro.backend.domain.auth.service.OwnerAccessPolicy;
 import com.ilro.backend.domain.customer.entity.Customer;
 import com.ilro.backend.domain.customer.repository.CustomerRepository;
+import com.ilro.backend.domain.inquiry.entity.HandoffRequest;
+import com.ilro.backend.domain.inquiry.entity.HandoffStatus;
+import com.ilro.backend.domain.inquiry.entity.Inquiry;
+import com.ilro.backend.domain.inquiry.entity.InquiryStatus;
+import com.ilro.backend.domain.inquiry.exception.InquiryErrorCode;
+import com.ilro.backend.domain.inquiry.repository.HandoffRequestRepository;
+import com.ilro.backend.domain.inquiry.repository.InquiryRepository;
+import com.ilro.backend.domain.inquiry.service.InquiryAccess;
 import com.ilro.backend.domain.notification.entity.Notification;
 import com.ilro.backend.domain.notification.entity.NotificationEventType;
 import com.ilro.backend.domain.notification.entity.NotificationRefType;
@@ -33,8 +41,10 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,6 +56,10 @@ import java.util.Optional;
 // 이동시간을 셀 수 없으면 422 TRAVEL_TIME_UNAVAILABLE - 시간을 임의로 만들지 않음 (사장님 화면이라 문의 상태는 상관없음)
 // 서비스 지역·자동 예약 설정은 보지 않음 (사장님이 직접 받은 예약)
 // 같은 Idempotency-Key·같은 요청이면 처음 결과를 200, 키는 같은데 내용이 다르면 409 IDEMPOTENCY_KEY_REUSED
+// inquiryId가 있으면 고객 문의에서 잡는 예약 (#94) - 업체 다음에 문의를 잠그고(고객 예약 확정과 같은 순서) 확인한 뒤
+//   예약을 문의에 연결, 문의 BOOKED, 진행 중인 사장님 연결 요청은 끝냄. 고객 문자는 자동 예약과 같은 확정 문자
+//   내 업체의 열린 문의가 아니면 404·409, 이미 예약이 있으면 409 RESERVATION_ALREADY_EXISTS,
+//   문의에 고객이 있는데 번호가 다르면 400 (엉뚱한 번호로 확정 문자가 가지 않게)
 @Service
 @RequiredArgsConstructor
 public class ManualReservationService {
@@ -64,6 +78,10 @@ public class ManualReservationService {
     private final NotificationRepository notificationRepository;
     private final ReservationNotifier notifier;
     private final OwnerAccessPolicy ownerAccessPolicy;
+    private final InquiryRepository inquiryRepository;
+    private final InquiryAccess inquiryAccess;
+    private final HandoffRequestRepository handoffRepository;
+    private final Clock clock;
 
     // created: 새로 저장했으면 true(201), 같은 요청을 다시 받았으면 false(200)
     public record Outcome(ManualReservationResponse response, boolean created) {
@@ -92,6 +110,7 @@ public class ManualReservationService {
         try {
             return writer.write(ownerId,
                     answers -> {
+                        linkedInquiry(ownerId, request.inquiryId(), phone, false);
                         check(ownerId, null, request, startAt, answers);
                         return null;
                     },
@@ -103,8 +122,9 @@ public class ManualReservationService {
                         // 잠근 뒤의 업체 상태 - 요청이 들어온 뒤 이용 제한·탈퇴가 됐으면 예약을 만들지 않음
                         // (탈퇴는 진행 중 예약이 없어야 하는데, 여기서 안 보면 탈퇴한 업체에 확정 예약이 생김)
                         ownerAccessPolicy.check(owner);
+                        Inquiry inquiry = linkedInquiry(ownerId, request.inquiryId(), phone, true);
                         Checked checked = check(ownerId, owner, request, startAt, answers);
-                        return save(owner, checked, request, phone, startAt, key, hash);
+                        return save(owner, checked, request, phone, startAt, key, hash, inquiry);
                     });
         } catch (DataIntegrityViolationException e) {
             // 같은 키의 두 요청이 동시에 저장하려 함 - 먼저 저장된 쪽을 다시 읽어 같은 규칙으로 답함
@@ -151,8 +171,39 @@ public class ManualReservationService {
         return new Checked(workType, slot, outside);
     }
 
+    // 문의에서 잡는 예약이면 그 문의 (없으면 null) - lock이면 문의 행을 잠금 (업체를 잠근 뒤에만)
+    private Inquiry linkedInquiry(Long ownerId, Long inquiryId, String phone, boolean lock) {
+        if (inquiryId == null) {
+            return null;
+        }
+        Optional<Inquiry> found = lock ? inquiryRepository.findByIdForUpdate(inquiryId)
+                : inquiryRepository.findById(inquiryId);
+        Inquiry inquiry = found
+                .filter(row -> !row.isDeleted() && row.getOwner().getId().equals(ownerId))
+                .orElseThrow(() -> new BusinessException(InquiryErrorCode.INQUIRY_NOT_FOUND));
+        inquiryAccess.checkOpen(inquiry);
+        reservationRepository.findByInquiryIdAndStatusNot(inquiryId, ReservationStatus.CANCELED)
+                .ifPresent(reservation -> {
+                    throw new BusinessException(ReservationErrorCode.RESERVATION_ALREADY_EXISTS,
+                            Collections.singletonMap("reservationId", reservation.getId()));
+                });
+        if (inquiry.getCustomer() != null && !inquiry.getCustomer().getPhone().equals(phone)) {
+            throw invalid("customerPhone", "문의 고객 번호와 다릅니다");
+        }
+        return inquiry;
+    }
+
+    // 예약이 잡힌 문의 - BOOKED, 진행 중인 사장님 연결 요청(직접 상담·전화 회신)은 끝냄, 다른 화면이 알게 version을 올림
+    private void markBooked(Inquiry inquiry) {
+        int versionBefore = inquiry.getVersion();
+        inquiry.changeStatus(InquiryStatus.BOOKED);
+        handoffRepository.findFirstByInquiryIdAndStatusIn(inquiry.getId(), HandoffRequest.ACTIVE)
+                .ifPresent(handoff -> handoff.changeStatus(HandoffStatus.DONE, clock.instant()));
+        inquiryAccess.bumpVersion(inquiry, versionBefore);
+    }
+
     private Outcome save(Owner owner, Checked checked, ManualReservationRequest request, String phone,
-                         Instant startAt, String key, String hash) {
+                         Instant startAt, String key, String hash, Inquiry inquiry) {
         customerRepository.insertIfAbsent(owner.getId(), phone);
         Customer customer = customerRepository.findByOwnerIdAndPhone(owner.getId(), phone).orElseThrow();
         if (request.customerName() != null && !request.customerName().isBlank()) {
@@ -160,6 +211,7 @@ public class ManualReservationService {
         }
         int workMinutes = checked.workType().getDurationMinutes();
         Reservation reservation = reservationRepository.saveAndFlush(Reservation.builder()
+                .inquiry(inquiry)
                 .owner(owner)
                 .customer(customer)
                 .startAt(startAt)
@@ -183,6 +235,9 @@ public class ManualReservationService {
                 .changedBy(ChangedBy.OWNER)
                 .build());
         List<Notification> notifications = notifier.manuallyBooked(reservation);
+        if (inquiry != null) {
+            markBooked(inquiry);
+        }
         return new Outcome(ManualReservationResponse.of(reservation, checked.outsideBusinessHours(), notifications),
                 true);
     }
@@ -202,11 +257,13 @@ public class ManualReservationService {
     }
 
     // 요청 지문용 본문 - 키 이름순, 번호는 숫자만, 시각은 UTC
+    // inquiryId는 있을 때만 넣음 - 문의 없는 예약은 #94 전과 같은 지문 (배포 전에 보낸 요청의 재전송도 200)
     private static String canonical(ManualReservationRequest request, String phone, Instant startAt) {
         return "{\"acknowledgeOutsideHours\":" + request.acknowledgeOutsideHours()
                 + ",\"address\":" + quote(request.address().trim())
                 + ",\"customerName\":" + quote(request.customerName() == null ? null : request.customerName().trim())
                 + ",\"customerPhone\":" + quote(phone)
+                + (request.inquiryId() == null ? "" : ",\"inquiryId\":" + request.inquiryId())
                 + ",\"lat\":" + request.lat().stripTrailingZeros().toPlainString()
                 + ",\"lng\":" + request.lng().stripTrailingZeros().toPlainString()
                 + ",\"startAt\":" + quote(startAt.toString())
